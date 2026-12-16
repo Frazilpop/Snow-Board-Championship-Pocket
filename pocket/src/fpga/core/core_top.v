@@ -1191,7 +1191,8 @@ pocket_video u_video (
 // ================================================================== audio
 //
 // The CG-1V's two outputs, stereo: output 0 to the left, output 1 to the
-// right, as MAME routes them for this game (gaelco2.cpp, snowboar). The
+// right, as MAME routes them for this game (gaelco2.cpp, snowboar), at
+// 3/8 of MAME's level (pocket_audio, LEVEL: MAME plays this game hot). The
 // board makes a pair every 1,920 ticks of board time, which keeps 15 MHz on
 // average but not from moment to moment (it stands still for the sprite
 // copy, then catches up at 24 MHz), so pocket_audio smooths the pairs out

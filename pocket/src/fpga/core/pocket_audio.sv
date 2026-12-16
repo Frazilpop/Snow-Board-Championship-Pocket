@@ -23,13 +23,26 @@
 // held and reading waits for PRIME again; that is what happens under the
 // Pocket's menu, when board time stops (`paused`): the sound holds one
 // level, silent, and starts again cleanly after.
+//
+// LEVEL. The board's output is MAME's, sample for sample, and MAME plays this
+// game hot: the seven voices' sum, clamped, at -14.3 dBFS RMS over 50 ms
+// windows with sound (MAME's -wavwrite of the attract and a race, 120 s), the
+// race itself mostly -13 to -16 second by second and at the clamp 3,600
+// times; Great 1000 Miles Rally's runs at -18 to -20, World Rally 2's at
+// -19.4 after its own cut. Each sample is taken times GAIN_MUL / 2^GAIN_SHIFT
+// on its way in, 3/8 (-8.5 dB) by default, as World Rally 2's: the whole run
+// at -22.8, the race about -22. Half (-20) was still heard as a little louder
+// than World Rally 2 and Great 1000 Miles Rally on the Pocket. The board's
+// own output, and every comparison of it with MAME, stay as they were.
 
 `default_nettype none
 
 module pocket_audio #(
     parameter int unsigned PERIOD = 6144,   // 48 MHz / 7812.5 Hz
     parameter int unsigned PRIME  = 4,
-    parameter int unsigned DEPTH  = 16      // a power of two
+    parameter int unsigned DEPTH  = 16,     // a power of two
+    parameter int unsigned GAIN_MUL   = 3,  // the level: din x GAIN_MUL / 2^GAIN_SHIFT,
+    parameter int unsigned GAIN_SHIFT = 3   // GAIN_MUL <= 2^GAIN_SHIFT
 )(
     input  wire               clk,          // 48 MHz
     input  wire               rst,
@@ -51,6 +64,12 @@ module pocket_audio #(
     reg               priming;
     wire [AW:0]       count = wp - rp;
 
+    // At or below unity, so never past the rail: -32768 x 3/8 = -12288.
+    wire signed [24:0] scl_l = 25'(din_l) * 25'($signed({1'b0, GAIN_MUL[7:0]}));
+    wire signed [24:0] scl_r = 25'(din_r) * 25'($signed({1'b0, GAIN_MUL[7:0]}));
+    wire signed [15:0] lvl_l = 16'(scl_l >>> GAIN_SHIFT);
+    wire signed [15:0] lvl_r = 16'(scl_r >>> GAIN_SHIFT);
+
     always @(posedge clk) begin
         under <= 1'b0;
         over  <= 1'b0;
@@ -60,7 +79,7 @@ module pocket_audio #(
             if (sample) begin
                 if (count == DEPTH[AW:0]) over <= 1'b1;
                 else begin
-                    mem[wp[AW-1:0]] <= {din_l, din_r};
+                    mem[wp[AW-1:0]] <= {lvl_l, lvl_r};
                     wp <= wp + 1'b1;
                 end
             end
