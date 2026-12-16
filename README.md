@@ -64,12 +64,13 @@ A second controller in the Dock is player 2, and its Start is player 2's
 start. On the Pocket alone it's a one-player game.
 
 The Pocket's own menu has the usual **Display Mode** and **Controls** entries,
-and opening it pauses the game. Under **Core Settings** there are four
+and opening it pauses the game. Under **Core Settings** there are five
 options:
 
 - **Test Mode** – the arcade cabinet's operator menu, where the game's settings are
 - **Reset Game** – also the way to come out of the test screen
 - **Swap Left/Right** – inverts the d-pad's left and right
+- **Underscan (Docked)** – adds a thin black border so that when outputting on a CRT with overscan (using Analogue DAC and Dock) the HUD is contained within screen's edges. Off by default.
 - **Diagnostic overlay** – probably best to ignore this
 
 ## Saves
