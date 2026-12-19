@@ -1,0 +1,22 @@
+<misterromdescription>
+	<name>Snow Board Championship (version 2.0)</name>
+	<setname>snowboara</setname>
+	<year>1996</year>
+	<manufacturer>Gaelco / OMK</manufacturer>
+	<mameversion>0289</mameversion>
+	<!-- snowboara.rom, 0x1200000 bytes; the md5 is the finished file's -->
+	<rom index="0" zip="snowboar.zip" md5="f41cd267158decf34d481ddf205a4639">
+		<interleave output="16">
+			<part name="sb_53.ic53" crc="e4eaefd4" map="01"/>
+			<part name="sb_55.ic55" crc="e2476994" map="10"/>
+		</interleave>
+		<part repeat="0x100000">00</part>
+		<interleave output="64">
+			<part name="sb_ic44.ic44" crc="1bbe88bc" map="00000021"/>
+			<part name="sb_ic46.ic46" crc="22e7c648" map="00002100"/>
+			<part name="sb_ic43.ic43" crc="afce54ed" map="00010000"/>
+			<part name="sb_ic45.ic45" crc="373983d9" map="02100000"/>
+			<part repeat="0x200000" map="10000000">00</part>
+		</interleave>
+	</rom>
+</misterromdescription>
