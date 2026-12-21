@@ -20,14 +20,23 @@ module snowboar_prot (
     input  wire        rst,
     input  wire        we,             // one clock a write
     input  wire [15:0] din,
-    output wire [15:0] dout
+    output wire [15:0] dout,
+
+    // save states: the latch is board words 11 (high) and 12 (low)
+    input  wire [4:0]  ss_ai,
+    input  wire        ss_awe,
+    input  wire [15:0] ss_ad,
+    output wire [15:0] ss_aq
 );
 
 reg [31:0] latch;
 always @(posedge clk) begin
     if (rst)     latch <= 32'd0;
     else if (we) latch <= {latch[15:0], din};
+    else if (ss_awe && ss_ai == 5'd11) latch[31:16] <= ss_ad;
+    else if (ss_awe && ss_ai == 5'd12) latch[15:0]  <= ss_ad;
 end
+assign ss_aq = ss_ai == 5'd11 ? latch[31:16] : ss_ai == 5'd12 ? latch[15:0] : 16'd0;
 
 wire [15:0] lo = {latch[6],  latch[11], latch[18], latch[20], latch[3],  latch[26], latch[14], latch[2],
                   latch[17], latch[0],  latch[4],  latch[5],  latch[30], latch[13], latch[15], latch[23]};

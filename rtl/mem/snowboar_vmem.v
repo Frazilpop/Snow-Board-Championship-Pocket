@@ -63,7 +63,20 @@ module snowboar_vmem (
 
     // the palette, for the pixel
     input  wire [11:0] pal_a,
-    output reg  [15:0] pal_q
+    output reg  [15:0] pal_q,
+
+    // Save states (rtl/top/snowboar_state.sv): the sprite buffer through its
+    // two ports, the copy's write and the sprite engine's read, each taking
+    // the state's address on ss_sb (the word in spr_q two clocks on); spr_n0
+    // and spr_n1 are board words 20 and 21. Taken with the copy not running.
+    input  wire        ss_sb,
+    input  wire [14:0] ss_sb_a,
+    input  wire        ss_sb_we,
+    input  wire [15:0] ss_sb_d,
+    input  wire [4:0]  ss_ai,
+    input  wire        ss_awe,
+    input  wire [15:0] ss_ad,
+    output wire [15:0] ss_aq
 );
 
 `ifdef VERILATOR
@@ -177,22 +190,29 @@ always @(posedge clk) begin
     end else if (cp_wr && b_row_q[12:10] == 3'd0 && b_qv[25]) begin
         if (b_row_q[9]) spr_n1 <= {1'b0, b_row_q[8:0]} + 10'd1;
         else            spr_n0 <= {1'b0, b_row_q[8:0]} + 10'd1;
-    end
+    end else if (ss_awe && ss_ai == 5'd20) spr_n0 <= ss_ad[9:0];
+    else if (ss_awe && ss_ai == 5'd21) spr_n1 <= ss_ad[9:0];
 end
+assign ss_aq = ss_ai == 5'd20 ? {6'd0, spr_n0} : ss_ai == 5'd21 ? {6'd0, spr_n1} : 16'd0;
 
 reg  [15:0] s_q [0:3];
 reg  [1:0]  spr_bank_q;
+wire [14:0] sb_ra = ss_sb ? ss_sb_a : spr_a;
 generate for (k = 0; k < 4; k = k + 1) begin : g_sbuf
     (* ramstyle = "no_rw_check" *) reg [15:0] m [0:8191];
+    // one write port: the copy's, or the state's
+    wire        swe = ss_sb ? (ss_sb_we && ss_sb_a[1:0] == k) : cp_wr;
+    wire [12:0] swa = ss_sb ? ss_sb_a[14:2] : b_row_q;
+    wire [15:0] swd = ss_sb ? ss_sb_d : b_qv[16*k +: 16];
     always @(posedge clk) begin
-        if (cp_wr) m[b_row_q] <= b_qv[16*k +: 16];
+        if (swe) m[swa] <= swd;
 `ifdef VERILATOR
         if (sc_we && sc_sel == 2'd1 && sc_addr[1:0] == k) m[sc_addr[14:2]] <= sc_data;
 `endif
-        s_q[k] <= m[spr_a[14:2]];
+        s_q[k] <= m[sb_ra[14:2]];
     end
 end endgenerate
-always @(posedge clk) spr_bank_q <= spr_a[1:0];
+always @(posedge clk) spr_bank_q <= sb_ra[1:0];
 assign spr_q = s_q[spr_bank_q];
 
 // ================================================================ palette

@@ -18,6 +18,14 @@
 // The second port is the platform's: the save slot fills the EEPROM before
 // the game runs and reads it back, and `changed` says a word was written
 // since `changed_clr`.
+//
+// Save states (rtl/top/snowboar_state.sv) take the board's side of the array
+// (ss_ee: its address, write and data, the word in q a clock later), so the
+// platform's side and the save slot's shadow behind it never stop, and a
+// load's words set `changed` as any write does. The machine is held while
+// the board is frozen (`hold`), since a load writes the LS259 and the
+// machine's own registers (board words 14-19) on different clocks; a sweep
+// in hand still runs out, and `sweeping` says when it has.
 
 `timescale 1ns/1ps
 `default_nettype none
@@ -41,7 +49,20 @@ module snowboar_eeprom #(
     input  wire [15:0] dump_din,
     output reg  [15:0] dump_dout,
     input  wire        changed_clr,
-    output reg         changed
+    output reg         changed,
+
+    // save states
+    input  wire        hold,
+    output wire        sweeping,
+    input  wire        ss_ee,
+    input  wire [7:0]  ss_ee_a,
+    input  wire        ss_ee_we,
+    input  wire [15:0] ss_ee_d,
+    output wire [15:0] ss_ee_q,
+    input  wire [4:0]  ss_ai,
+    input  wire        ss_awe,
+    input  wire [15:0] ss_ad,
+    output reg  [15:0] ss_aq
 );
 
 localparam [2:0] S_RESET = 3'd0, S_START = 3'd1, S_CMD = 3'd2, S_READ = 3'd3,
@@ -70,11 +91,15 @@ reg  [15:0] sw_d;
 reg         m_we;
 reg  [7:0]  m_a;
 reg  [15:0] m_d;
-wire [7:0]  pa = m_we ? m_a : sw_run ? sw_a : addr;
+wire [7:0]  pa  = ss_ee ? ss_ee_a : m_we ? m_a : sw_run ? sw_a : addr;
+wire        pwe = ss_ee ? ss_ee_we : m_we;
+wire [15:0] pd  = ss_ee ? ss_ee_d : m_d;
 always @(posedge clk) begin
-    if (m_we) mem[pa] <= m_d;
+    if (pwe) mem[pa] <= pd;
     q <= mem[pa];
 end
+assign ss_ee_q  = q;
+assign sweeping = sw_run;
 always @(posedge clk) begin
     if (dump_we) mem[dump_addr] <= dump_din;
     dump_dout <= mem[dump_addr];
@@ -96,11 +121,11 @@ always @(posedge clk) begin
         shift <= 16'd0; wr_all <= 1'b0; busy <= 17'd0; cs_d <= 1'b0; sclk_d <= 1'b0;
         sw_run <= 1'b0; m_we <= 1'b0; changed <= 1'b0;
     end else begin
-        cs_d <= cs; sclk_d <= sclk;
+        if (!hold) begin cs_d <= cs; sclk_d <= sclk; end
         m_we <= 1'b0;
         if (tick && busy != 17'd0) busy <= busy - 17'd1;
         if (changed_clr) changed <= 1'b0;
-        if (m_we) changed <= 1'b1;
+        if (pwe) changed <= 1'b1;
 
         // the sweep: read a word, then write it
         if (sw_run) begin
@@ -114,7 +139,7 @@ always @(posedge clk) begin
             end
         end
 
-        case (st)
+        if (!hold) case (st)
             S_RESET: if (cs_rise) st <= S_START;
             S_START:
                 if (cs_fall) st <= S_RESET;
@@ -177,8 +202,31 @@ always @(posedge clk) begin
             S_DONE: if (cs_fall) st <= S_RESET;
             default: st <= S_RESET;
         endcase
+
+        if (ss_awe) case (ss_ai)
+            5'd14: begin
+                {locked, wr_all, cs_d, sclk_d} <= ss_ad[11:8];
+                st <= ss_ad[7:5]; bits <= ss_ad[4:0];
+            end
+            5'd15: acc   <= ss_ad[9:0];
+            5'd16: addr  <= ss_ad[7:0];
+            5'd17: shift <= ss_ad;
+            5'd18: busy[16] <= ss_ad[0];
+            5'd19: busy[15:0] <= ss_ad;
+            default: ;
+        endcase
     end
 end
+always @(*)
+    case (ss_ai)
+    5'd14:   ss_aq = {4'd0, locked, wr_all, cs_d, sclk_d, st, bits};
+    5'd15:   ss_aq = {6'd0, acc};
+    5'd16:   ss_aq = {8'd0, addr};
+    5'd17:   ss_aq = shift;
+    5'd18:   ss_aq = {15'd0, busy[16]};
+    5'd19:   ss_aq = busy[15:0];
+    default: ss_aq = 16'd0;
+    endcase
 
 // a blank chip, as MAME makes one without an nvram file
 // synthesis translate_off

@@ -1,7 +1,7 @@
 # The board's RTL: everything snowboar_board needs that is not part of the
 # Pocket shell. ap_core.qsf pulls it in whole. Keep in step with
-# sim/snowboar/build.sh, which compiles the same list (with fx68k's
-# hdl/verilator/ variant instead).
+# sim/snowboar/build.sh, which compiles the same list (fx68k's hdl/ too,
+# its structs packed for Verilator).
 #
 # Paths are relative to this file (pocket/src/fpga), via $::quartus(qip_path),
 # so the list works from any project that includes it.
@@ -16,6 +16,7 @@ set r [file join $q ../../../rtl]
 set t [file join $q ../../../third_party]
 
 set_global_assignment -name SYSTEMVERILOG_FILE [file join $r top/snowboar_board.sv]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $r top/snowboar_state.sv]
 set_global_assignment -name SYSTEMVERILOG_FILE [file join $r mem/snowboar_romport.sv]
 set_global_assignment -name VERILOG_FILE       [file join $r cpu/snowboar_main.v]
 set_global_assignment -name VERILOG_FILE       [file join $r cpu/snowboar_addr_decode.v]
@@ -32,7 +33,8 @@ set_global_assignment -name VERILOG_FILE       [file join $r video/snowboar_gae1
 set_global_assignment -name VERILOG_FILE       [file join $r video/snowboar_gae1_palette.v]
 set_global_assignment -name VERILOG_FILE       [file join $r sound/snowboar_gae1_sound.v]
 
-# fx68k: hdl/ is ijor's synthesis code.
+# fx68k: hdl/ is ijor's synthesis code, with tools/patches/fx68k-state.patch
+# (the save states' park and register port; tools/bootstrap.sh applies it).
 set_global_assignment -name SYSTEMVERILOG_FILE [file join $t fx68k/hdl/fx68k.sv]
 set_global_assignment -name SYSTEMVERILOG_FILE [file join $t fx68k/hdl/fx68kAlu.sv]
 set_global_assignment -name SYSTEMVERILOG_FILE [file join $t fx68k/hdl/uaddrPla.sv]

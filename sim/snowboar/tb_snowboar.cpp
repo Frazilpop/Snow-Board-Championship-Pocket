@@ -6,7 +6,9 @@
 //       [--rom-lat N] [--trace file] [--trace-count N] [--trace-from F]
 //       [--inputs plan.txt] [--release N] [--gen-dir dir] [--ticks file]
 //       [--audio file] [--scene dumpdir] [--wlog file]
-//       [--eeprom file] [--eeprom-out file]
+//       [--eeprom file] [--eeprom-out file] [--game N]
+//       [--state-save F FILE | --state-load FILE [--load-at F] [--resave FILE]]
+//       [--after N] [--crc]
 //
 // Hosts snowboar_board the way the Pocket shell does, with behavioural
 // memories:
@@ -52,12 +54,57 @@
 // board time paused from release, the dump written into the VRAM, the
 // sprite buffer, the palette and the vregs, and `frames` counted in video
 // frames; frame 3 on is the dump's picture, to set against its screen.png.
+// Save states, through the board's state window (rtl/top/snowboar_state.sv),
+// a word every 20 clocks as the Pocket's bridge gives them at its fastest:
+//   --state-save F FILE  asks for a clean point at frame F, reads the state
+//                        into FILE and lets the game go on; FILE.frame gets
+//                        the frame and the picture it froze in, for a loaded
+//                        run's numbering and inputs. Frames count IRQ 6, which
+//                        is board time's, so the plan's inputs come at the
+//                        same frames of the game whatever the freeze took
+//   --save-every N       (with --state-save) and again N frames after each
+//                        let-go, FILE then FILE_<frame>.sta
+//   --state-load FILE    writes FILE into the board at video frame --load-at
+//                        (20) and lets it go; from there its frames and
+//                        pictures are numbered as the saving run's, and the
+//                        plan's inputs go on from the frame it froze in
+//   --resave FILE        (with --state-load) reads the state back before the
+//                        let-go, into FILE
+//   --after N            run N frames after the let-go, writing after.txt:
+//                        one line a video frame, "<k> <picture CRC> <sound
+//                        CRC>", the sound's over every sample and the clock it
+//                        came on, from the let-go
+//   --pocket             both through pocket/src/fpga/core/pocket_state.sv, the
+//                        Pocket's side, with the bridge's clock and commands as
+//                        the Pocket gives them: a pair of words read or written
+//                        every --pocket-period clocks of clk_74a (75, its
+//                        fastest), a pause of 40,000 after each 4 KB with the
+//                        last pair read again; --pocket-reset holds the
+//                        Pocket's reset over a load's file until after it,
+//                        --pocket-menu saves from under the menu's pause (as
+//                        core_top makes it: lifted, and back, at a vblank)
+//   --crc                pics.txt, a line a picture: its number, its CRC and
+//                        the sound's over every clock it took; and board.txt,
+//                        a line a frame (IRQ 6): its number, the samples and a
+//                        CRC of them, the 68000's accesses and a CRC of them.
+//                        A picture the board stood frozen in is not counted,
+//                        one it was frozen for part of is counted and not
+//                        written; a loaded run writes both from its let-go
+//                        (tools/pocket/state_compare.py sets two runs side by
+//                        side)
+//   --game N             the set, for the header (0 snowboar, 1 snowboara;
+//                        by default from the image's name)
+// The board's ROM-sum snoop sees the program region only, so a harness
+// state's header isn't a Pocket state's. Each says the frame it froze in, the
+// line, the 68000's PC and the CG-1V's voices playing.
+//
 // --audio writes the CG-1V's samples (7812 a second as MAME's stream; 7812.5,
 // the chip's own, with PIX=pocket) as raw signed 16-bit
 // little-endian pairs (its first output, then its second).
 
 #include "Vsnowboar_board.h"
 #include "Vsnowboar_board___024root.h"
+#include "Vbridge.h"
 #include "verilated.h"
 #ifdef SDR_REAL
 #include "Vsdr_timing.h"
@@ -72,6 +119,7 @@
 #include <vector>
 #include <map>
 #include <set>
+#include <functional>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -124,6 +172,11 @@ int main(int argc, char** argv) {
     int trace_from = 0;
     bool data_only = false;
     long long release = 0;
+    int save_frame = -1, save_every = 0, load_frame = 20, after_frames = 300, game = -1;
+    std::string save_path, load_path, resave_path;
+    bool crc_all = false;
+    bool pocket = false, p_reset = false, p_menu = false;
+    int p_period = 75;
     for (int i = 4; i < argc; i++) {
         if (!strcmp(argv[i], "--rom-lat") && i + 1 < argc)          rom_lat = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--trace") && i + 1 < argc)       trace_path = absolute(argv[++i]);
@@ -139,6 +192,18 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--scene") && i + 1 < argc)       scene_dir = absolute(argv[++i]);
         else if (!strcmp(argv[i], "--eeprom") && i + 1 < argc)      eep_in = absolute(argv[++i]);
         else if (!strcmp(argv[i], "--eeprom-out") && i + 1 < argc)  eep_out = absolute(argv[++i]);
+        else if (!strcmp(argv[i], "--state-save") && i + 2 < argc)  { save_frame = atoi(argv[++i]); save_path = absolute(argv[++i]); }
+        else if (!strcmp(argv[i], "--state-load") && i + 1 < argc)  load_path = absolute(argv[++i]);
+        else if (!strcmp(argv[i], "--save-every") && i + 1 < argc)  save_every = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--load-at") && i + 1 < argc)     load_frame = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--resave") && i + 1 < argc)      resave_path = absolute(argv[++i]);
+        else if (!strcmp(argv[i], "--after") && i + 1 < argc)       after_frames = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--crc"))                         crc_all = true;
+        else if (!strcmp(argv[i], "--pocket"))                      pocket = true;
+        else if (!strcmp(argv[i], "--pocket-reset"))                p_reset = true;
+        else if (!strcmp(argv[i], "--pocket-menu"))                 p_menu = true;
+        else if (!strcmp(argv[i], "--pocket-period") && i + 1 < argc) p_period = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--game") && i + 1 < argc)        game = atoi(argv[++i]);
         else {
             std::string s = argv[i];
             size_t p = 0;
@@ -151,6 +216,7 @@ int main(int argc, char** argv) {
         }
     }
     mkdir(outdir.c_str(), 0755);
+    if (game < 0) game = rom_path.find("snowboara") != std::string::npos ? 1 : 0;
 
     // -------------------------------------------------------------- memories
     std::vector<uint8_t> rom;
@@ -182,16 +248,35 @@ int main(int argc, char** argv) {
     Vsnowboar_board* t = new Vsnowboar_board;
     auto& R = *t->rootp;
 
-    t->rst = 1; t->rom_loaded = 0;
+    t->rst = 1; t->rst_por = 1; t->rom_loaded = 0; t->rom_in = 0; t->game = game;
+    t->dl_wr = 0; t->dl_data = 0;
+    t->ss_save = 0; t->ss_go = 0; t->ss_rd = 0; t->ss_wr = 0; t->ss_addr = 0; t->ss_di = 0;
     t->p1 = 0; t->p2 = 0; t->coin = 0; t->start = 0; t->service = 0; t->service1 = 0;
     t->pause = 0;
     t->eep_we = 0; t->eep_addr = 0; t->eep_din = 0; t->eep_changed_clr = 0;
 
     uint64_t cyc = 0;
+    Vbridge* br = nullptr;
+    if (pocket) {
+        br = new Vbridge;
+        br->clk_74a = 0; br->clk = 0; br->bridge_endian_little = 0; br->reset_n = 1;
+        br->bridge_rd = 0; br->bridge_wr = 0; br->savestate_start = 0; br->savestate_load = 0;
+        br->rom_loaded = 0;
+        br->eval();
+    }
     // One 48 MHz clock
     auto tick = [&]() {
+        if (br) {
+            // the window between them, as each stood before this edge
+            br->ss_status = t->ss_status; br->ss_loading = t->ss_loading;
+            br->ss_refused = t->ss_refused; br->ss_do = t->ss_do; br->rom_loaded = t->rom_in;
+            t->ss_save = br->ss_save; t->ss_go = br->ss_go; t->ss_addr = br->ss_addr;
+            t->ss_rd = br->ss_rd; t->ss_wr = br->ss_wr; t->ss_di = br->ss_di;
+            br->clk = 0; br->eval();
+        }
         t->clk = 1; t->eval();
         t->clk = 0; t->eval();
+        if (br) { br->clk = 1; br->eval(); }
         cyc++;
     };
 
@@ -281,7 +366,14 @@ int main(int argc, char** argv) {
     // Power-on: a few clocks of reset, then the EEPROM through its port,
     // video running throughout.
     for (int i = 0; i < 16; i++) tick();
-    t->rst = 0;
+    t->rst = 0; t->rst_por = 0;
+    // the program region through the board's snoop, for a state's header
+    for (uint32_t w = 0; w < 0x80000; w++) {
+        t->dl_wr = 1; t->dl_data = rom_word(w);
+        tick();
+    }
+    t->dl_wr = 0;
+    t->rom_in = 1;
     for (int w = 0; w < 256; w++) {
         t->eep_we = 1; t->eep_addr = w; t->eep_din = eep[2 * w] | (eep[2 * w + 1] << 8);
         tick();
@@ -432,6 +524,190 @@ int main(int argc, char** argv) {
     uint64_t bus_cycles = 0, bus_cycles_f = 0;
     bool irq_prev = false;
 
+    std::function<void()> let_go;
+    const bool getenv_cpu = getenv("TB_CPU") != nullptr;   // the 68000 through a save state, a clock a line
+    // ------------------------------------------------------- save states
+    const int NW = 0x1B000;       // the file, in words
+    std::vector<uint16_t> sbuf(NW, 0);
+    enum { W_IDLE, W_ASK, W_ASKWAIT, W_READ, W_GO, W_GOWAIT, W_WRITE, W_LGO, W_LWAIT, W_DONE } wst = W_IDLE;
+    int wk = 0, wc = 0;
+    bool reading_resave = false;
+    if (!load_path.empty()) {
+        FILE* f = fopen(load_path.c_str(), "rb");
+        if (!f) { perror(load_path.c_str()); return 1; }
+        std::vector<uint8_t> b(NW * 2, 0);
+        size_t n = fread(b.data(), 1, b.size(), f);
+        fclose(f);
+        if (n != b.size()) fprintf(stderr, "state: %s is %zu bytes, not %d\n", load_path.c_str(), n, NW * 2);
+        for (int k = 0; k < NW; k++) sbuf[k] = (uint16_t)(b[2 * k] << 8 | b[2 * k + 1]);
+    }
+    auto crc_add = [](uint32_t c, const uint8_t* p, size_t n) {
+        c = ~c;
+        for (size_t i = 0; i < n; i++) {
+            c ^= p[i];
+            for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1)));
+        }
+        return ~c;
+    };
+    FILE* after = nullptr;
+    FILE* after_snd = nullptr;    // TB_AFTER_SND=1: every sample after the let-go, with its clock
+    FILE* after_bus = nullptr;    // and the first 20,000 bus cycles
+    long after_bus_n = 0;
+    uint64_t letgo_bclk = 0;
+    int after_k = 0;
+    uint32_t snd_crc = 0;
+    uint64_t letgo_cyc = 0;
+    // --crc's two files
+    int pic_n = 0;
+    bool pic_spoiled = false, pic_paused = false, board_skip = false;
+    uint32_t pic_snd = 0, smp_crc = 0, bus_crc = 0;
+    long smp_n = 0, bus_n = 0;
+    FILE *fpics = nullptr, *fboard = nullptr;
+    auto open_crcs = [&]() {
+        if (fpics) fclose(fpics);
+        if (fboard) fclose(fboard);
+        fpics = fopen((outdir + "/pics.txt").c_str(), "w");
+        fboard = fopen((outdir + "/board.txt").c_str(), "w");
+        pic_snd = smp_crc = bus_crc = 0; smp_n = bus_n = 0;
+    };
+    if (crc_all) open_crcs();        // a loaded run opens them again at its let-go; a refused one keeps them
+    int froze_at = -1, froze_pic = 0;
+    if (!load_path.empty()) {
+        FILE* f = fopen((load_path + ".frame").c_str(), "r");
+        if (f) { if (fscanf(f, "%d %d", &froze_at, &froze_pic) != 2) froze_at = -1; fclose(f); }
+    }
+    unsigned frz_voices = 0;
+    auto write_state = [&](std::string path) {
+        if (save_every && !reading_resave) { char n[32]; snprintf(n, sizeof n, "_%05d.sta", frame); path += n; }
+        FILE* f = fopen(path.c_str(), "wb");
+        if (!f) { perror(path.c_str()); exit(1); }
+        for (int k = 0; k < NW; k++) { uint8_t b2[2] = { (uint8_t)(sbuf[k] >> 8), (uint8_t)sbuf[k] }; fwrite(b2, 1, 2, f); }
+        fclose(f);
+        unsigned pc = (unsigned)sbuf[0x62] << 16 | sbuf[0x63];
+        fprintf(stderr, "state: %s: froze in frame %u, line %u, dot %u, PC %06x%s, CG-1V voices playing %d\n",
+                path.c_str(), (unsigned)sbuf[0x0f] | (unsigned)sbuf[0x0e] << 16, sbuf[0x20], sbuf[0x21], pc,
+                sbuf[0x68] ? " (STOP)" : "", __builtin_popcount(frz_voices));
+        f = fopen((path + ".frame").c_str(), "w");
+        fprintf(f, "%d %d\n", frame, pic_n);
+        fclose(f);
+    };
+    let_go = [&]() {
+        letgo_cyc = cyc;
+        after = fopen((outdir + "/after.txt").c_str(), "w");
+        if (getenv("TB_AFTER_SND")) {
+            after_snd = fopen((outdir + "/after_snd.txt").c_str(), "w");
+            after_bus = fopen((outdir + "/after_bus.txt").c_str(), "w");
+            letgo_bclk = bclk;
+            fprintf(after_bus, "# owed %d\n", (int)t->diag_owed);
+        }
+        after_k = 0; snd_crc = 0;
+        fprintf(stderr, "state: let go at frame %d, clock %llu\n", frame, (unsigned long long)cyc);
+        if (!load_path.empty() && froze_at >= 0) {
+            // numbered as the saving run, and its plan on from the frame it froze in
+            frame = froze_at; pic_n = froze_pic;
+            plan_i = 0; p1v = 0;
+            t->p1 = 0; t->coin = 0; t->start = 0; t->service = 0; t->service1 = 0;
+            apply_inputs(frame);
+        }
+        if (!load_path.empty() && crc_all) { open_crcs(); board_skip = true; }
+        wst = W_DONE;
+        if (save_every && load_path.empty()) { save_frame = frame + save_every; wst = W_IDLE; }
+        else if (after_frames > 0) frames = frame + after_frames + 1;   // (a video frame or so more than asked)
+    };
+
+    // ---- --pocket: the bridge's side, on clk_74a
+    enum { P_IDLE, P_ACK, P_POLL, P_DELAY, P_READ, P_STALL, P_WRITE, P_LRESET, P_LACK, P_LPOLL, P_WAITGO, P_DONE } ps = P_IDLE;
+    const long FILE_BYTES = NW * 2, P_CHUNK = 4096, P_STALL_CLKS = 40000;
+    long pa = 0, pt = 0, pchunk_end = 0;
+    bool pfirst = true, p_resave = false, p_reset_n = true;
+    double pphase = 0;
+    std::vector<uint8_t> pfile;
+    int menu_vb = 0;              // --pocket-menu: video frames with the menu open
+    auto p_clock = [&]() {
+        br->bridge_rd = 0; br->bridge_wr = 0;
+        switch (ps) {
+        case P_IDLE:
+            if (!save_path.empty() && load_path.empty() && (p_menu ? menu_vb >= 5 : frame >= save_frame)) {
+                br->savestate_start = 1; ps = P_ACK; p_resave = false;
+                fprintf(stderr, "state: Savestate Start at frame %d\n", frame);
+            } else if (!load_path.empty() && frame >= load_frame) {
+                pa = 0; pt = 0; pchunk_end = P_CHUNK;
+                if (p_reset) { p_reset_n = false; br->reset_n = 0; }
+                ps = P_WRITE;
+            }
+            break;
+        case P_ACK:
+            if (br->savestate_start_ack) { br->savestate_start = 0; ps = P_POLL; }
+            break;
+        case P_POLL:
+            if (br->savestate_start_err) { fprintf(stderr, "state: Savestate Start answered an error\n"); exit(1); }
+            if (br->savestate_start_ok) {
+                frz_voices = R.snowboar_board__DOT__dbg_voices;
+                pfile.assign(FILE_BYTES, 0); pa = 0; pt = 0; pfirst = true; pchunk_end = P_CHUNK;
+                ps = P_DELAY;
+            }
+            break;
+        case P_DELAY:
+            if (++pt == 20000) { pt = 0; ps = P_READ; }
+            break;
+        case P_READ:
+            // a pair: its address, the bus's value a few clocks on (what the
+            // read before fetched), then this read's strobe
+            if (pt == 0) br->bridge_addr = 0x40000000 + pa;
+            if (pt == 4 && !pfirst) {
+                uint32_t d = br->bridge_rd_data; long o = pa - 4;
+                pfile[o] = d >> 24; pfile[o + 1] = d >> 16; pfile[o + 2] = d >> 8; pfile[o + 3] = d;
+            }
+            if (pt == 5) br->bridge_rd = 1;
+            if (++pt == p_period) {
+                pt = 0; pfirst = false;
+                if (pa >= FILE_BYTES) {
+                    for (int k = 0; k < NW; k++) sbuf[k] = (uint16_t)(pfile[2 * k] << 8 | pfile[2 * k + 1]);
+                    write_state(p_resave ? resave_path : save_path);
+                    ps = P_WAITGO;
+                }
+                else if (pa == pchunk_end) { ps = P_STALL; pt = 0; }
+                else pa += 4;
+            }
+            break;
+        case P_STALL:
+            // a chunk gone to the card: the next starts with the pair just read, again
+            if (++pt >= P_STALL_CLKS) { pt = 0; pfirst = true; pchunk_end += P_CHUNK; ps = P_READ; }
+            break;
+        case P_WRITE:
+            if (pt == 0) {
+                br->bridge_addr = 0x40000000 + pa;
+                br->bridge_wr_data = (uint32_t)(sbuf[pa / 2] << 16 | sbuf[pa / 2 + 1]);
+            }
+            if (pt == 5) br->bridge_wr = 1;
+            if (++pt == p_period) {
+                pt = 0; pa += 4;
+                if (pa == FILE_BYTES) { ps = p_reset ? P_LRESET : P_LACK; br->savestate_load = p_reset ? 0 : 1; }
+                else if (pa == pchunk_end) { pchunk_end += P_CHUNK; pt = -P_STALL_CLKS; }
+            }
+            break;
+        case P_LRESET:
+            // the Pocket's reset let go before Savestate Load
+            if (++pt == 2000) { p_reset_n = true; br->reset_n = 1; }
+            if (pt == 4000) { pt = 0; br->savestate_load = 1; ps = P_LACK; }
+            break;
+        case P_LACK:
+            if (br->savestate_load_ack) { br->savestate_load = 0; ps = P_LPOLL; }
+            break;
+        case P_LPOLL:
+            if (br->savestate_load_err) { fprintf(stderr, "state: Savestate Load answered an error; the game goes on\n"); ps = P_DONE; }
+            else if (br->savestate_load_ok) {
+                if (!resave_path.empty()) { br->savestate_start = 1; ps = P_ACK; p_resave = true; }
+                else ps = P_WAITGO;
+            }
+            break;
+        default: break;
+        }
+        br->clk_74a = 1; br->eval();
+        br->clk_74a = 0; br->eval();
+    };
+    bool p_letgo_seen = false;
+
     std::map<int, long> cut_lines;      // sprite line -> times cut short
     long spr_cut_work = 0;              // of those, cut with cells still to draw
     auto fold_sprites = [&]() {
@@ -441,9 +717,88 @@ int main(int argc, char** argv) {
         spr_max = spr_cut = spr_cells = 0;
     };
     while (frame < frames) {
+        if (br) {
+            for (pphase += 74.25 / 48.0; pphase >= 1; pphase -= 1) p_clock();
+            // the board's reset as core_top makes it
+            if (p_reset) t->rst = !p_reset_n && !br->hold_reset;
+            if (ps == P_WAITGO && t->ss_status == 0 && !p_letgo_seen) { p_letgo_seen = true; let_go(); ps = P_DONE; }
+        }
+        // ---- the state window, a clock at a time
+        if (!br) { t->ss_save = 0; t->ss_go = 0; t->ss_rd = 0; t->ss_wr = 0; }
+        if (!br) switch (wst) {
+        case W_IDLE:
+            if (!save_path.empty() && load_path.empty() && frame >= save_frame) { wst = W_ASK; reading_resave = false; }
+            else if (!load_path.empty() && frame >= load_frame) { wst = W_WRITE; wk = 0; wc = 0; }
+            break;
+        case W_ASK:
+            t->ss_save = 1; wc = 0; wst = W_ASKWAIT; break;
+        case W_ASKWAIT:
+            if (++wc < 12) break;
+            if (t->ss_status == 3) { fprintf(stderr, "state: the save found no point (error)\n"); return 1; }
+            if (t->ss_status == 2) { frz_voices = R.snowboar_board__DOT__dbg_voices; wst = W_READ; wk = 0; wc = 0; }
+            break;
+        case W_READ:
+            if (wc == 0) {
+                if (wk > 0) sbuf[wk - 1] = t->ss_do;
+                if (wk == NW) {
+                    write_state(reading_resave ? resave_path : save_path);
+                    if (t->ss_status == 3) { fprintf(stderr, "state: error while reading\n"); return 1; }
+                    wst = W_GO; break;
+                }
+                t->ss_addr = wk; t->ss_rd = 1;
+            }
+            if (++wc == 20) { wc = 0; wk++; }
+            break;
+        case W_GO:
+            t->ss_go = 1; wc = 0; wst = W_GOWAIT; break;
+        case W_GOWAIT:
+            if (++wc < 4) break;
+            if (t->ss_status == 3) { fprintf(stderr, "state: error at the let-go\n"); return 1; }
+            if (t->ss_status == 0) let_go();
+            break;
+        case W_WRITE:
+            if (wc == 0) {
+                if (wk == 20 && !t->ss_loading) {
+                    fprintf(stderr, "state: %s refused%s; the game goes on\n", load_path.c_str(),
+                            t->ss_refused ? " (header)" : "");
+                    wst = W_DONE; break;
+                }
+                if (wk == NW) { wst = W_LGO; wc = 0; break; }
+                t->ss_addr = wk; t->ss_di = sbuf[wk]; t->ss_wr = 1;
+            }
+            if (++wc == 20) { wc = 0; wk++; }
+            break;
+        case W_LGO:
+            if (++wc < 20) break;
+            t->ss_go = 1; wc = 0; wst = W_LWAIT; break;
+        case W_LWAIT:
+            if (++wc < 4) break;
+            if (t->ss_status == 3) { fprintf(stderr, "state: the load failed (error)\n"); return 1; }
+            if (!resave_path.empty() && !reading_resave && t->ss_status == 2) {
+                frz_voices = R.snowboar_board__DOT__dbg_voices;
+                reading_resave = true; wst = W_ASK; break;
+            }
+            if (t->ss_status == 0) let_go();
+            break;
+        default: break;
+        }
+
         serve_rom();
         serve_sram();
         tick();
+        if (getenv_cpu && (R.snowboar_board__DOT__dbg_est != 0 || (after && cyc - letgo_cyc < 400))) {
+            static int last_est = -1; static uint64_t n_cpu = 0;
+            int e = R.snowboar_board__DOT__dbg_est;
+            if (e != last_est || (e >= 6) || (after && cyc - letgo_cyc < 400)) {
+                if (n_cpu++ < 6000)
+                    fprintf(stderr, "cpu %llu est %d ss %02x cpu %02x ua %03x pc %06x clk %04x misc %04x sr %04x w %03x\n",
+                            (unsigned long long)cyc, e, R.snowboar_board__DOT__dbg_ss, R.snowboar_board__DOT__dbg_cpu,
+                            R.snowboar_board__DOT__dbg_uaddr, R.snowboar_board__DOT__dbg_pc & 0xffffff,
+                            R.snowboar_board__DOT__dbg_fxclk, R.snowboar_board__DOT__dbg_fxmisc,
+                            R.snowboar_board__DOT__dbg_fxsr, R.snowboar_board__DOT__dbg_wclk);
+                last_est = e;
+            }
+        }
         if (R.snowboar_board__DOT__u_video__DOT__u_spr_l__DOT__m_done) {
             int c = R.snowboar_board__DOT__u_video__DOT__u_spr_l__DOT__m_last;
             int n = R.snowboar_board__DOT__u_video__DOT__u_spr_l__DOT__m_ncell;
@@ -474,6 +829,20 @@ int main(int argc, char** argv) {
             fwrite(pair, 2, 2, audio);
             audio_n++;
         }
+        const bool frozen = R.snowboar_board__DOT__dbg_ss & 0x80;
+        if (frozen) pic_spoiled = true;
+        if (t->snd_sample && after) {
+            uint32_t when = (uint32_t)(cyc - letgo_cyc);
+            uint8_t b8[8] = { (uint8_t)t->snd_l, (uint8_t)(t->snd_l >> 8), (uint8_t)t->snd_r, (uint8_t)(t->snd_r >> 8),
+                              (uint8_t)when, (uint8_t)(when >> 8), (uint8_t)(when >> 16), (uint8_t)(when >> 24) };
+            snd_crc = crc_add(snd_crc, b8, 8);
+            if (after_snd) fprintf(after_snd, "%u %d %d\n", when, (int16_t)t->snd_l, (int16_t)t->snd_r);
+        }
+        if (fpics && !frozen) {
+            uint8_t b4[4] = { (uint8_t)t->snd_l, (uint8_t)(t->snd_l >> 8), (uint8_t)t->snd_r, (uint8_t)(t->snd_r >> 8) };
+            pic_snd = crc_add(pic_snd, b4, 4);
+            if (t->snd_sample) { smp_crc = crc_add(smp_crc, b4, 4); smp_n++; }
+        }
         bclk += R.snowboar_board__DOT__dbg_cen;
         if ((int)t->diag_owed > owed_max) owed_max = t->diag_owed;
         tm_ovr += t->diag_tm_ovr;
@@ -492,6 +861,17 @@ int main(int argc, char** argv) {
             }
             if (!as && as_prev) {
                 bus_cycles++;
+                if (fboard && c_mask) {
+                    uint8_t b8[8] = { (uint8_t)c_addr, (uint8_t)(c_addr >> 8), (uint8_t)(c_addr >> 16), (uint8_t)c_rd,
+                                      (uint8_t)c_data, (uint8_t)(c_data >> 8), (uint8_t)c_mask, (uint8_t)(c_mask >> 8) };
+                    bus_crc = crc_add(bus_crc, b8, 8); bus_n++;
+                }
+                if (after_snd && after_bus_n < 20000) {
+                    after_bus_n++;
+                    fprintf(after_bus, "%llu %llu %06x %c %04x %04x owed %d\n", (unsigned long long)(cyc - letgo_cyc),
+                            (unsigned long long)(bclk - letgo_bclk), c_addr, c_rd ? 'R' : 'W', c_data & c_mask, c_mask,
+                            (int)t->diag_owed);
+                }
                 if (wlog && !c_rd && c_mask && c_addr >= 0x200000 && c_addr < 0x218010)
                     fprintf(wlog, "%d %d %d %06x %04x %04x\n", frame,
                             (int)R.snowboar_board__DOT__u_video__DOT__u_timing__DOT__vcnt,
@@ -511,6 +891,11 @@ int main(int argc, char** argv) {
         {
             bool irq = R.snowboar_board__DOT__dbg_irq;
             if (irq && !irq_prev) {
+                if (fboard) {
+                    if (!board_skip) fprintf(fboard, "%d %ld %08x %ld %08x\n", frame, smp_n, smp_crc, bus_n, bus_crc);
+                    board_skip = false;
+                    smp_crc = bus_crc = 0; smp_n = bus_n = 0;
+                }
                 if (frame + 1 >= trace_from) tracing = true;
                 if (trace && tracing) fprintf(trace, "# frame %d\n", frame + 1);
                 fprintf(stats, "%d,%llu,%llu,%d,%d,%d,%d,%d,%d,%ld,%d,%d,%d,%d,%d,%d\n", frame,
@@ -538,6 +923,7 @@ int main(int argc, char** argv) {
         if (t->ce_pix) {
             int hb = t->hblank, vb = t->vblank;
             if (!hb && !vb) {
+                if (!x && !y) pic_paused = t->pause && p_menu;
                 if (x < 384 && y < 240) {
                     uint8_t* px = &img[(y * 384 + x) * 3];
                     px[0] = t->r;
@@ -552,6 +938,24 @@ int main(int argc, char** argv) {
 #ifdef SDR_REAL
                 rb_want = true;
 #endif
+                // --pocket-menu: the menu open from 5 frames before the save
+                // until it has let go, the pause taken at a vblank as core_top
+                // takes it, and lifted while the bridge is busy
+                if (br && p_menu) {
+                    bool menu = !save_path.empty() && load_path.empty() && frame >= save_frame - 5 && !p_letgo_seen;
+                    if (menu) menu_vb++;
+                    t->pause = menu && !br->pause_lift;
+                }
+                if (after) {
+                    fprintf(after, "%d %08x %08x\n", after_k++, crc_add(0, img.data(), img.size()), snd_crc);
+                    snd_crc = 0;
+                    fflush(after);
+                }
+                if (fpics && !frozen && !pic_paused) {
+                    if (!pic_spoiled) fprintf(fpics, "%d %08x %08x\n", pic_n, crc_add(0, img.data(), img.size()), pic_snd);
+                    pic_n++; pic_snd = 0;
+                }
+                pic_spoiled = frozen;
                 if (scene) save_pic(frame);
                 else { pic_pending = true; pic_lines = 0; }
                 if (scene) { if (frame >= 2) fold_sprites(); else spr_max = spr_cut = spr_cells = 0; frame++; }
@@ -576,6 +980,10 @@ int main(int argc, char** argv) {
         fprintf(stderr, "EEPROM -> %s (%s since load)\n", eep_out.c_str(), t->eep_changed ? "written" : "not written");
     }
 
+    if (after) fclose(after);
+    if (after_snd) fclose(after_snd);
+    if (fpics) fclose(fpics);
+    if (fboard) fclose(fboard);
     if (trace) fclose(trace);
     if (ticks) fclose(ticks);
     if (audio) fclose(audio);

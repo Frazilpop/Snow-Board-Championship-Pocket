@@ -2,12 +2,21 @@
 // Snow Board Championship (Pocket) — the 68000 and its bus: fx68k, the map
 // (snowboar_addr_decode), the video registers, IRQ 6, the protection, the
 // LS259 and the EEPROM, work and extra RAM on the platform's SRAM.
+//
+// Save states (rtl/top/snowboar_state.sv, docs in its header): fx68k with
+// tools/patches/fx68k-state.patch, parked at an instruction boundary and put
+// back through its register port; the engine's own bus cycles through the
+// same decode (ss_bus: its address, strobes, R/W and data in place of the
+// 68000's); the reset vectors answered from the state; the load's runs of the
+// 68000 alone (ss_run68) on enables of their own; and the board words of the
+// modules here on one bus (ss_ai).
 
 `default_nettype none
 
 module snowboar_main (
     input  wire        clk,
-    input  wire        rst,
+    input  wire        rst,            // the board's reset, a save state's load's too
+    input  wire        rst_real,       // the board's reset alone (fx68k's power-up)
     input  wire        game_run,
     input  wire        vblank_irq,
 
@@ -58,33 +67,118 @@ module snowboar_main (
     input  wire [15:0] eep_din,
     output wire [15:0] eep_dout,
     input  wire        eep_changed_clr,
-    output wire        eep_changed
+    output wire        eep_changed,
+
+    // ---- save states
+    input  wire        ss_freeze,      // board time stopped
+    input  wire        ss_rst68,       // the 68000 in reset (a load)
+    input  wire        ss_run68,       // the 68000 clocked alone (a load)
+    input  wire        ss_park68, ss_parkdisp68,
+    output wire        fx_atstart, fx_atdisp, fx_busidle,
+    output wire [9:0]  fx_uaddr,
+    output wire [31:0] fx_regq, fx_pc,
+    output wire [15:0] fx_sr, fx_misc, fx_grpdisp, fx_clk,
+    input  wire [4:0]  fx_rega,
+    input  wire        fx_regwe,
+    input  wire [31:0] fx_regd,
+    input  wire        fx_srwe, fx_miscwe, fx_grpwe, fx_clkwe,
+    input  wire [15:0] fx_srd, fx_miscd, fx_grpd, fx_clkd,
+    input  wire        ss_vec,
+    input  wire [31:0] ss_vec_sp, ss_vec_pc,
+    output wire        cpu_asn,        // the 68000's own AS
+    output wire        cpu_vec3,       // its address is word 3 (the reset PC's low word)
+    output wire [2:0]  cpu_ipl_n,
+    // the engine's bus cycles (word cycles)
+    input  wire        ss_bus,
+    input  wire        ss_as,
+    input  wire [23:1] ss_a,
+    input  wire [15:0] ss_d,
+    input  wire        ss_rw,
+    output wire [15:0] bus_q,
+    output wire        ss_rdy,         // the cycle's data in (the SRAM's waited for)
+    // the EEPROM's array, the board's side
+    input  wire        ss_ee,
+    input  wire [7:0]  ss_ee_a,
+    input  wire        ss_ee_we,
+    input  wire [15:0] ss_ee_d,
+    output wire [15:0] ss_ee_q,
+    output wire        ee_sweeping,
+    // board words 3, 4 (the clock), 10 (irq_pending, bit 0), 11-19
+    input  wire [4:0]  ss_ai,
+    input  wire        ss_awe,
+    input  wire [15:0] ss_ad,
+    output wire [15:0] ss_aq
 );
 
-    wire [23:1] eab;
-    wire        ASn, LDSn, UDSn, eRWn;
-    wire [15:0] oEdb;
+    wire [23:1] c_eab;
+    wire        c_ASn, c_LDSn, c_UDSn, c_eRWn;
+    wire [15:0] c_oEdb;
     reg  [15:0] iEdb;
     wire        DTACKn;
     reg         VPAn;
     wire        FC0, FC1, FC2;
     reg         IPL_n;
-    wire [2:0]  fc = {FC2, FC1, FC0};
+    wire [2:0]  c_fc = {FC2, FC1, FC0};
     wire        cpu_cen, cpu_cenb, cpu_mid;
+
+    // A load's runs of the 68000 alone: a phi1 and a phi2 on alternate
+    // clocks, no board time. They stop in the very clock it reaches the
+    // point it is parked for (the dispatch, or with its bus idle the
+    // boundary), as board time's do: one more phi1 there would put its
+    // sequencer in a wait state while a bus cycle in flight went on, and on
+    // the way out that cycle would end before the dispatch's T1, which then
+    // waits for a bus cycle that never comes.
+    reg  solo_ph;
+    wire solo_stop = (ss_parkdisp68 & fx_atdisp & ~ss_vec) | (ss_park68 & fx_atstart & fx_busidle);
+    wire solo_go   = ss_run68 & ~solo_stop;
+    always @(posedge clk) solo_ph <= !ss_run68 ? 1'b0 : solo_go ? ~solo_ph : solo_ph;
+    wire enPhi1 = cpu_cen  | (solo_go & ~solo_ph);
+    wire enPhi2 = cpu_cenb | (solo_go &  solo_ph);
+
+    // the reset vectors from the state, in a load's restore
+    wire [15:0] vec_word = (c_eab[2:1] == 2'd0) ? ss_vec_sp[31:16] : (c_eab[2:1] == 2'd1) ? ss_vec_sp[15:0]
+                         : (c_eab[2:1] == 2'd2) ? ss_vec_pc[31:16] : ss_vec_pc[15:0];
+    wire [15:0] cpu_iEdb = (ss_vec && c_eab[23:3] == 21'd0) ? vec_word : iEdb;
 
     fx68k u_cpu (
         .clk(clk), .HALTn(1'b1),
-        .extReset(rst), .pwrUp(rst),
-        .enPhi1(cpu_cen), .enPhi2(cpu_cenb),
-        .eRWn(eRWn), .ASn(ASn), .LDSn(LDSn), .UDSn(UDSn),
+        .extReset(rst_real | ss_rst68), .pwrUp(rst_real),
+        .enPhi1(enPhi1), .enPhi2(enPhi2),
+        .eRWn(c_eRWn), .ASn(c_ASn), .LDSn(c_LDSn), .UDSn(c_UDSn),
         .E(), .VMAn(), .FC0(FC0), .FC1(FC1), .FC2(FC2),
         .BGn(), .oRESETn(), .oHALTEDn(),
         .DTACKn(DTACKn), .VPAn(VPAn), .BERRn(1'b1),
         .BRn(1'b1), .BGACKn(1'b1),
 
         .IPL0n(1'b1), .IPL1n(IPL_n), .IPL2n(IPL_n),
-        .iEdb(iEdb), .oEdb(oEdb), .eab(eab)
+        .iEdb(cpu_iEdb), .oEdb(c_oEdb), .eab(c_eab),
+
+        .ssPark(ss_park68), .ssParkDisp(ss_parkdisp68),
+        .ssAtStart(fx_atstart), .ssAtDisp(fx_atdisp), .ssBusIdle(fx_busidle),
+        .ssUaddr(fx_uaddr),
+        .ssRegA(fx_rega), .ssRegQ(fx_regq), .ssRegWe(fx_regwe), .ssRegD(fx_regd),
+        .ssPc(fx_pc), .ssSr(fx_sr),
+        .ssMisc(fx_misc), .ssGrpDisp(fx_grpdisp), .ssClk(fx_clk),
+        .ssSrWe(fx_srwe), .ssSrD(fx_srd),
+        .ssMiscWe(fx_miscwe), .ssMiscD(fx_miscd),
+        .ssGrpWe(fx_grpwe), .ssGrpD(fx_grpd),
+        .ssClkWe(fx_clkwe), .ssClkD(fx_clkd)
     );
+    assign cpu_asn   = c_ASn;
+    assign cpu_vec3  = c_eab[23:1] == 23'd3;
+    assign cpu_ipl_n = {IPL_n, IPL_n, 1'b1};
+
+    // The bus as the 68000 drives it, or as a save state does (word cycles,
+    // with the 68000 parked or in reset): everything that takes the 68000's
+    // address, strobes or data takes these.
+    wire [23:1] eab  = ss_bus ? ss_a   : c_eab;
+    wire        ASn  = ss_bus ? ~ss_as : c_ASn;
+    wire        UDSn = ss_bus ? ~ss_as : c_UDSn;
+    wire        LDSn = ss_bus ? ~ss_as : c_LDSn;
+    wire        eRWn = ss_bus ? ss_rw  : c_eRWn;
+    wire [15:0] oEdb = ss_bus ? ss_d   : c_oEdb;
+    wire [2:0]  fc   = ss_bus ? 3'd5   : c_fc;
+    assign bus_q = iEdb;
 
     wire [23:0] addr  = {eab, 1'b0};
     wire        uds   = ~UDSn;
@@ -109,19 +203,24 @@ module snowboar_main (
     wire [15:0] port_p1, port_p2, port_coin;
     wire [7:0]  lq;
     wire        eep_do;
+    wire [15:0] in_aq, ee_aq, prot_aq, clk_aq;
     snowboar_inputs u_in (
         .clk(clk), .rst(rst),
         .p1(p1), .p2(p2), .coin(coin), .start(start),
         .service(service), .service1(service1), .eep_do(eep_do),
         .port_p1(port_p1), .port_p2(port_p2), .port_coin(port_coin),
         .latch_we(wr_ack & ~rw_rd & cs_latch & lds), .latch_sel(addr[3:1]), .latch_d(oEdb[0]),
-        .q(lq)
+        .q(lq),
+        .ss_ai(ss_ai), .ss_awe(ss_awe), .ss_ad(ss_ad), .ss_aq(in_aq)
     );
     snowboar_eeprom u_eep (
         .clk(clk), .rst(rst), .tick(cpu_tick),
         .cs(lq[6]), .sclk(lq[5]), .di(lq[4]), .dout(eep_do),
         .dump_addr(eep_addr), .dump_we(eep_we), .dump_din(eep_din), .dump_dout(eep_dout),
-        .changed_clr(eep_changed_clr), .changed(eep_changed)
+        .changed_clr(eep_changed_clr), .changed(eep_changed),
+        .hold(ss_freeze), .sweeping(ee_sweeping),
+        .ss_ee(ss_ee), .ss_ee_a(ss_ee_a), .ss_ee_we(ss_ee_we), .ss_ee_d(ss_ee_d), .ss_ee_q(ss_ee_q),
+        .ss_ai(ss_ai), .ss_awe(ss_awe), .ss_ad(ss_ad), .ss_aq(ee_aq)
     );
 
     // ---------------------------------------------------------- protection
@@ -131,7 +230,8 @@ module snowboar_main (
     wire        prot_we = ~ASn & ~rw_rd & cs_prot & (uds | lds) & ~prot_done;
     always @(posedge clk) prot_done <= rst ? 1'b0 : ASn ? 1'b0 : prot_done | prot_we;
     snowboar_prot u_prot (
-        .clk(clk), .rst(rst), .we(prot_we), .din(oEdb), .dout(prot_q)
+        .clk(clk), .rst(rst), .we(prot_we), .din(oEdb), .dout(prot_q),
+        .ss_ai(ss_ai), .ss_awe(ss_awe), .ss_ad(ss_ad), .ss_aq(prot_aq)
     );
 
     // ---------------------------------------------------------- board time
@@ -141,14 +241,20 @@ module snowboar_main (
     wire bus_busy  = cs_rom & rw_rd & ~prog_data_ok;
     wire sram_wait;
     wire dtack_raw;
+    // The 68000 parked at its boundary, its bus idle, for a save state: no
+    // enable reaches it, and one decided the clock before is taken back.
+    wire veto = ss_park68 & fx_atstart & fx_busidle & ~ss_run68;
     snowboar_cpu_clk u_clk (
         .rst(rst), .clk(clk), .run(game_run),
-        .ASn(ASn), .rom_wait(bus_busy | (sram_wait & rw_rd)), .hold((sram_wait & ~rw_rd) | cpu_hold),
+        .ASn(c_ASn), .rom_wait(bus_busy | (sram_wait & rw_rd)), .hold((sram_wait & ~rw_rd) | cpu_hold),
         .cpu_cen(cpu_cen), .cpu_cenb(cpu_cenb), .tick(cpu_tick), .mid(cpu_mid),
-        .DTACKn(dtack_raw), .owed(cpu_owed), .lost(cpu_lost)
+        .DTACKn(dtack_raw), .owed(cpu_owed), .lost(cpu_lost),
+        .freeze(ss_freeze), .veto(veto),
+        .ss_ai(ss_ai), .ss_awe(ss_awe), .ss_ad(ss_ad), .ss_aq(clk_aq)
     );
 
-    assign DTACKn = (fc == 3'd7) ? 1'b1 : dtack_raw;
+    assign DTACKn = (c_fc == 3'd7) ? 1'b1 : dtack_raw;
+    assign ss_rdy = ~sram_wait;
 
     // ---------------------------------------------------------- video registers
     reg [15:0] vregs[0:7];
@@ -209,8 +315,9 @@ module snowboar_main (
             if (sc_vwe) vregs[sc_vsel] <= sc_vdata;
 `endif
 
-            if (~ASn) VPAn <= (fc == 3'd7) ? 1'b0 : 1'b1;
-            else      VPAn <= 1'b1;
+            if (~c_ASn) VPAn <= (c_fc == 3'd7) ? 1'b0 : 1'b1;
+            else        VPAn <= 1'b1;
+            if (ss_awe && ss_ai == 5'd10) irq_pending <= ss_ad[0];
 
             if (wr_ack) begin
                 if (fc == 3'd7) begin
@@ -224,6 +331,8 @@ module snowboar_main (
             end
         end
     end
+
+    assign ss_aq = in_aq | ee_aq | prot_aq | clk_aq | (ss_ai == 5'd10 ? {15'd0, irq_pending} : 16'd0);
 
     // One request a bus cycle, once its data strobes are out (a write's come
     // a phase after AS); `sram_done` until they fall, so a read-modify-write

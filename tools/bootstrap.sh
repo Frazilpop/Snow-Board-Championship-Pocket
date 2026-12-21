@@ -42,13 +42,14 @@ done
 # Alligator Hunt (cores/aligator) is the same chip on one screen with both
 # tilemaps shown.
 #
-# fx68k: jtfpga/fx68k, whose hdl/verilator/ flattens the s_nanod struct that
-# Verilator cannot simulate in upstream's fx68k.sv (BLKANDNBLK on 'Nanod').
-# Synthesis takes hdl/, simulation hdl/verilator/.
+# fx68k: jtfpga/fx68k. Synthesis and simulation both take hdl/, with
+# tools/patches/fx68k-state.patch (the save states' park and register port);
+# sim/snowboar/build.sh packs its structs for Verilator. hdl/verilator/ is
+# not used.
 
 DEPS=(
   "gaelco-fpga|jlrh/gaelco-fpga|main|GAE1 / CG-1V video and sound, 68000 bus (World Rally 2, Alligator Hunt)|GPL-3.0|yes|"
-  "fx68k|jtfpga/fx68k|master|68000 main CPU (Verilator variant)|GPL-3.0-or-later|yes|"
+  "fx68k|jtfpga/fx68k|master|68000 main CPU|GPL-3.0-or-later|yes|"
   "pocket-utils|agg23/analogue-pocket-utils|master|Pocket shell IP: data loader, PSRAM, I2S audio, sync FIFO|MIT|yes|"
 )
 
@@ -319,6 +320,6 @@ Useful paths now available:
   third_party/mame/src/mame/gaelco/gaelco2_v.cpp      GAE1 video
   third_party/mame/src/devices/sound/gaelco.cpp       GAE1 sound
   third_party/mame/src/devices/machine/eepromser.cpp  the 93C66, as the board's EEPROM behaves
-  third_party/fx68k/hdl/verilator/                    68000 (simulation)
+  third_party/fx68k/hdl/                             68000, with tools/patches/fx68k-state.patch
   third_party/pocket-utils/ip/                        the Pocket shell's IP
 NEXT

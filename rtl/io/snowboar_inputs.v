@@ -30,7 +30,13 @@ module snowboar_inputs (
     input  wire        latch_we,       // a low-byte write to 300000-30000f
     input  wire [2:0]  latch_sel,      // A3..A1
     input  wire        latch_d,        // D0
-    output reg  [7:0]  q
+    output reg  [7:0]  q,
+
+    // save states: q is board word 13
+    input  wire [4:0]  ss_ai,
+    input  wire        ss_awe,
+    input  wire [15:0] ss_ad,
+    output wire [15:0] ss_aq
 );
     function automatic [6:0] joy(input [6:0] p);
         joy = ~{p[6], p[5], p[4], p[1], p[0], p[2], p[3]};   // b3 b2 b1 left right down up
@@ -43,7 +49,9 @@ module snowboar_inputs (
     always @(posedge clk) begin
         if (rst) q <= 8'd0;
         else if (latch_we) q[latch_sel] <= latch_d;
+        else if (ss_awe && ss_ai == 5'd13) q <= ss_ad[7:0];
     end
+    assign ss_aq = ss_ai == 5'd13 ? {8'd0, q} : 16'd0;
 endmodule
 
 `default_nettype wire

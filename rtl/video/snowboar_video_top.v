@@ -36,7 +36,11 @@ module snowboar_video_top #(
 
     // for the diagnostic overlay: a sprite line, a tilemap line cut short
     output wire        spr_cut,
-    output wire        tm_ovr
+    output wire        tm_ovr,
+
+    // the raster's position (a save state lets go at a clock of the frame)
+    output wire [9:0]  pos_h,
+    output wire [8:0]  pos_v
 );
 
     wire [9:0] hpos; wire [8:0] vpos; wire frame_end;
@@ -47,6 +51,9 @@ module snowboar_video_top #(
         .hsync(hs_i), .vsync(vs_i), .hblank(hb_i), .vblank(vb_i),
         .de(de_i), .vblank_irq(vblank_irq)
     );
+
+    assign pos_h = hpos;
+    assign pos_v = vpos;
 
     wire [11:0] pal_index; wire opaque;
     snowboar_gae1_video u_video (

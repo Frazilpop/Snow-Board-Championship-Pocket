@@ -41,7 +41,9 @@ pocket_nvram u_nvram (
 snowboar_eeprom u_eep (
     .clk(clk), .rst(1'b1), .tick(1'b0), .cs(1'b0), .sclk(1'b0), .di(1'b0), .dout(),
     .dump_addr(nv_addr), .dump_we(nv_we), .dump_din(nv_din), .dump_dout(nv_dout),
-    .changed_clr(nv_dirty_clr), .changed()
+    .changed_clr(nv_dirty_clr), .changed(),
+    .hold(1'b0), .sweeping(), .ss_ee(1'b0), .ss_ee_a(8'd0), .ss_ee_we(1'b0), .ss_ee_d(16'd0), .ss_ee_q(),
+    .ss_ai(5'd31), .ss_awe(1'b0), .ss_ad(16'd0), .ss_aq()
 );
 assign nv_dirty = 1'b0;
 

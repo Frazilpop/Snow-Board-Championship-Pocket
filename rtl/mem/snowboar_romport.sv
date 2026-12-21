@@ -23,6 +23,7 @@ module snowboar_romport #(
 )(
     input  wire          clk,
     input  wire          rst,       // forgets the line (held until the ROM is loaded)
+    input  wire          inval,     // forgets the lines kept (a save state's let-go)
 
     input  wire          cs,
     input  wire [AW:1]   line,      // word address of the wanted line, addr[2:1] == 0
@@ -70,6 +71,7 @@ always @(posedge clk) begin
             held[older]  <= rom_dout;
             if (WAYS > 1) older <= ~older;
         end
+        if (inval) begin valid <= 2'b00; older <= 1'b0; end
     end
 end
 

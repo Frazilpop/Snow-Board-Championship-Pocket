@@ -40,7 +40,18 @@ module snowboar_gae1_sound #(
     input  wire        rom_ok,
 
     output reg signed [15:0] snd_l, snd_r,
-    output reg         sample
+    output reg         sample,
+
+    // Save states (rtl/top/snowboar_state.sv): word ss_a is register 0-55, or
+    // 56 active, 57 loop, 58 chunkNum (a bit a channel), 59-60 divcnt (the
+    // sample's phase), 61-62 the last sample out. Read at once; a write has
+    // none of a bus write's side effects. Taken only between samples, with
+    // board time stopped, where nothing else here is read before it is
+    // written.
+    input  wire [5:0]  ss_a,
+    input  wire        ss_we,
+    input  wire [15:0] ss_d,
+    output reg  [15:0] ss_q
 );
 
     reg [15:0] sndregs [0:55];
@@ -60,6 +71,8 @@ module snowboar_gae1_sound #(
     wire [24:0] div_nxt = {1'b0, divcnt} + TICKNUM;
     always @(posedge clk) begin
         if (rst) begin divcnt <= 0; cen <= 0; end
+        else if (ss_we && ss_a == 6'd59) divcnt[23:16] <= ss_d[7:0];
+        else if (ss_we && ss_a == 6'd60) divcnt[15:0]  <= ss_d;
         else if (TICKDIV != 0) begin
             cen <= tick_due;
             if (tick) divcnt <= (div_nxt >= TICKDIV) ? div_nxt - TICKDIV : div_nxt[23:0];
@@ -93,7 +106,21 @@ module snowboar_gae1_sound #(
     // the others the first
     wire [23:0] saddr = (bank == 2'd1 ? 24'h400000 : 24'h0) + endpos + {8'b0, rem};
 
-    integer i;
+    integer i, j;
+    always @(*) begin
+        ss_q = 16'd0;
+        if (ss_a < 6'd56) ss_q = sndregs[ss_a];
+        else case (ss_a)
+            6'd56: for (j=0;j<7;j=j+1) ss_q[j] = active[j];
+            6'd57: for (j=0;j<7;j=j+1) ss_q[j] = loop[j];
+            6'd58: for (j=0;j<7;j=j+1) ss_q[j] = chunkNum[j];
+            6'd59: ss_q = {8'd0, divcnt[23:16]};
+            6'd60: ss_q = divcnt[15:0];
+            6'd61: ss_q = snd_l;
+            6'd62: ss_q = snd_r;
+            default: ;
+        endcase
+    end
     always @(posedge clk) begin
         if (rst) begin
             st <= IDLE; rom_cs <= 0; sample <= 0; ch <= 0;
@@ -200,6 +227,18 @@ module snowboar_gae1_sound #(
                 end
                 default: st <= IDLE;
             endcase
+
+            if (ss_we) begin
+                if (ss_a < 6'd56) sndregs[ss_a] <= ss_d;
+                else case (ss_a)
+                    6'd56: for (i=0;i<7;i=i+1) active[i]   <= ss_d[i];
+                    6'd57: for (i=0;i<7;i=i+1) loop[i]     <= ss_d[i];
+                    6'd58: for (i=0;i<7;i=i+1) chunkNum[i] <= ss_d[i];
+                    6'd61: snd_l <= ss_d;
+                    6'd62: snd_r <= ss_d;
+                    default: ;
+                endcase
+            end
         end
     end
 
