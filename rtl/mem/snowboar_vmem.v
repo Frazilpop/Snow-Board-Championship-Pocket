@@ -65,14 +65,17 @@ module snowboar_vmem (
     input  wire [11:0] pal_a,
     output reg  [15:0] pal_q,
 
-    // Save states (rtl/top/snowboar_state.sv): the sprite buffer through its
-    // two ports, the copy's write and the sprite engine's read, each taking
-    // the state's address on ss_sb (the word in spr_q two clocks on); spr_n0
-    // and spr_n1 are board words 20 and 21. Taken with the copy not running.
+    // Save states (rtl/top/snowboar_state.sv): the sprite buffer through the
+    // copy's port, which takes the state's address on ss_sb (the word in
+    // ss_sb_q two clocks on); spr_n0 and spr_n1 are board words 20 and 21.
+    // Taken with the copy not running. The sprite engine's port is never
+    // borrowed: the picture stands still on the screen while a state is read
+    // out, and an engine given the state's words draws them as white lines.
     input  wire        ss_sb,
     input  wire [14:0] ss_sb_a,
     input  wire        ss_sb_we,
     input  wire [15:0] ss_sb_d,
+    output wire [15:0] ss_sb_q,
     input  wire [4:0]  ss_ai,
     input  wire        ss_awe,
     input  wire [15:0] ss_ad,
@@ -195,25 +198,35 @@ always @(posedge clk) begin
 end
 assign ss_aq = ss_ai == 5'd20 ? {6'd0, spr_n0} : ss_ai == 5'd21 ? {6'd0, spr_n1} : 16'd0;
 
-reg  [15:0] s_q [0:3];
-reg  [1:0]  spr_bank_q;
-wire [14:0] sb_ra = ss_sb ? ss_sb_a : spr_a;
+// The buffer: port A the copy's (and the state's), port B the sprite
+// engine's, in the VRAM's own byte lanes.
+reg  [1:0]  spr_bank_q, ss_bank_q;
+wire [63:0] sa_qv, sb_qv;
 generate for (k = 0; k < 4; k = k + 1) begin : g_sbuf
-    (* ramstyle = "no_rw_check" *) reg [15:0] m [0:8191];
-    // one write port: the copy's, or the state's
     wire        swe = ss_sb ? (ss_sb_we && ss_sb_a[1:0] == k) : cp_wr;
     wire [12:0] swa = ss_sb ? ss_sb_a[14:2] : b_row_q;
     wire [15:0] swd = ss_sb ? ss_sb_d : b_qv[16*k +: 16];
-    always @(posedge clk) begin
-        if (swe) m[swa] <= swd;
 `ifdef VERILATOR
-        if (sc_we && sc_sel == 2'd1 && sc_addr[1:0] == k) m[sc_addr[14:2]] <= sc_data;
+    wire        scs = sc_we && sc_sel == 2'd1 && sc_addr[1:0] == k;
+    wire        swe_r = scs | swe;
+    wire [12:0] swa_r = scs ? sc_addr[14:2] : swa;
+    wire [15:0] swd_r = scs ? sc_data : swd;
+`else
+    wire        swe_r = swe;
+    wire [12:0] swa_r = swa;
+    wire [15:0] swd_r = swd;
 `endif
-        s_q[k] <= m[sb_ra[14:2]];
-    end
+    snowboar_vram8 u_hi (.clk(clk), .a_addr(swa_r), .a_we(swe_r), .a_d(swd_r[15:8]), .a_q(sa_qv[16*k+8 +: 8]),
+                         .b_addr(spr_a[14:2]), .b_q(sb_qv[16*k+8 +: 8]));
+    snowboar_vram8 u_lo (.clk(clk), .a_addr(swa_r), .a_we(swe_r), .a_d(swd_r[7:0]),  .a_q(sa_qv[16*k +: 8]),
+                         .b_addr(spr_a[14:2]), .b_q(sb_qv[16*k +: 8]));
 end endgenerate
-always @(posedge clk) spr_bank_q <= sb_ra[1:0];
-assign spr_q = s_q[spr_bank_q];
+always @(posedge clk) begin
+    spr_bank_q <= spr_a[1:0];
+    ss_bank_q  <= ss_sb_a[1:0];
+end
+assign spr_q   = sb_qv[16*spr_bank_q +: 16];
+assign ss_sb_q = sa_qv[16*ss_bank_q +: 16];
 
 // ================================================================ palette
 (* ramstyle = "no_rw_check" *) reg [7:0] pal_hi [0:4095];
@@ -236,8 +249,9 @@ initial begin cp_run = 1'b0; cp_wr = 1'b0; wrd_seen = 1'b0; b_kind_q = K_NONE; e
 
 endmodule
 
-// One byte lane of a VRAM bank: 8K x 8, port A the 68000's (read and write),
-// port B the video's (read), both registered: one true dual-port M10K group.
+// One byte lane of a bank of the VRAM or the sprite buffer: 8K x 8, port A
+// the 68000's or the copy's (read and write), port B the video's (read), both
+// registered: one true dual-port M10K group.
 module snowboar_vram8 (
     input  wire        clk,
     input  wire [12:0] a_addr,

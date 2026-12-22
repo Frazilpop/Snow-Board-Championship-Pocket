@@ -23,6 +23,10 @@
 #       same file as the board's own window gives, a save with the Pocket's
 #       menu open, loads at the bridge's fastest, a wake (the file under the
 #       Pocket's reset), each held to the run that never saved.
+#   tools/pocket/state_test.sh still <set> <frame>
+#       A save read out at the pace the Pocket reads one (about 159 KB a
+#       second, 83 pictures): every picture shown meanwhile must be the same
+#       still, as the screen shows them.
 #
 # INPUTS= the input plan (build/sim/race.txt; "none" for none), EEPROM= an
 # EEPROM image to boot from (MAME's nvram file), OUT= where the runs go
@@ -115,6 +119,12 @@ pocket)
     same "saved beside loaded" "$d/win" "$d/lwin" --clock --min $((n - 1))
     samefile "$d/br.sta" "$d/br.again"; ok $? "loaded through the bridge and read back"
     for k in l wake lmenu; do same "loaded ($k)" "$d/ref" "$d/$k" --min $((n - 5)); done ;;
-*)  sed -n '4,30p' "$0"; exit 2 ;;
+still)
+    s=$1; f=$2; d=$OUT/still-$s-$f; rm -rf "$d"; mkdir -p "$d"
+    run "$d" "$s" 100000 --state-save "$f" "$d/s.sta" --after 3 --pocket --pocket-period 1870 --held-dump
+    froze "$d/log"
+    n=$(wc -l < "$d/held.txt" | tr -d ' '); u=$(awk '{print $3}' "$d/held.txt" | sort -u | wc -l | tr -d ' ')
+    [ "$n" -ge 60 ] && [ "$u" = 1 ]; ok $? "$s at $f: $n pictures shown while the state was read, all one still ($u)" ;;
+*)  sed -n '4,34p' "$0"; exit 2 ;;
 esac
 echo; [ $fails = 0 ] && echo "ALL PASS" || { echo "$fails FAILED"; exit 1; }

@@ -91,7 +91,11 @@
 //                        one it was frozen for part of is counted and not
 //                        written; a loaded run writes both from its let-go
 //                        (tools/pocket/state_compare.py sets two runs side by
-//                        side)
+//                        side). A run that reads a state out writes held.txt too, a line a
+//                        whole picture shown while the board stood frozen:
+//                        the freeze, the picture's place in it and its CRC,
+//                        which must all be one still
+//   --held-dump          each of those pictures as held_<freeze>_<place>.ppm
 //   --game N             the set, for the header (0 snowboar, 1 snowboara;
 //                        by default from the image's name)
 // The board's ROM-sum snoop sees the program region only, so a harness
@@ -165,6 +169,7 @@ int main(int argc, char** argv) {
     int frames = atoi(argv[2]);
     std::string outdir = absolute(argv[3]);
     std::set<int> dumps;
+    bool held_dump = false;
     int rom_lat = 10;
     std::string trace_path, ticks_path, inputs_path, audio_path, wlog_path, scene_dir,
                 eep_in, eep_out, gen_dir = absolute("build/gen");
@@ -199,6 +204,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--resave") && i + 1 < argc)      resave_path = absolute(argv[++i]);
         else if (!strcmp(argv[i], "--after") && i + 1 < argc)       after_frames = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--crc"))                         crc_all = true;
+        else if (!strcmp(argv[i], "--held-dump"))                   held_dump = true;
         else if (!strcmp(argv[i], "--pocket"))                      pocket = true;
         else if (!strcmp(argv[i], "--pocket-reset"))                p_reset = true;
         else if (!strcmp(argv[i], "--pocket-menu"))                 p_menu = true;
@@ -247,6 +253,9 @@ int main(int argc, char** argv) {
     Verilated::commandArgs(argc, argv);
     Vsnowboar_board* t = new Vsnowboar_board;
     auto& R = *t->rootp;
+    // a word of the sprite buffer's bank b, at the entry's row (a, below)
+#define SB(b) (uint16_t)(R.snowboar_board__DOT__u_vmem__DOT__g_sbuf__BRA__##b##__KET____DOT__u_hi__DOT__m[a >> 2] << 8 \
+                       | R.snowboar_board__DOT__u_vmem__DOT__g_sbuf__BRA__##b##__KET____DOT__u_lo__DOT__m[a >> 2])
 
     t->rst = 1; t->rst_por = 1; t->rom_loaded = 0; t->rom_in = 0; t->game = game;
     t->dl_wr = 0; t->dl_data = 0;
@@ -570,6 +579,10 @@ int main(int argc, char** argv) {
         fboard = fopen((outdir + "/board.txt").c_str(), "w");
         pic_snd = smp_crc = bus_crc = 0; smp_n = bus_n = 0;
     };
+    // held.txt: the pictures shown from one frozen vblank to the next
+    int held_n = 0, held_k = 0;          // the freeze, its whole pictures so far
+    bool held_prev = false, held_from = false;
+    FILE* fheld = crc_all && (!save_path.empty() || !resave_path.empty()) ? fopen((outdir + "/held.txt").c_str(), "w") : nullptr;
     if (crc_all) open_crcs();        // a loaded run opens them again at its let-go; a refused one keeps them
     int froze_at = -1, froze_pic = 0;
     if (!load_path.empty()) {
@@ -812,10 +825,10 @@ int main(int argc, char** argv) {
                 int base = R.snowboar_board__DOT__u_video__DOT__u_spr_l__DOT__m_base;
                 for (int e = R.snowboar_board__DOT__u_video__DOT__u_spr_l__DOT__m_entry; !left && e < 512; e++) {
                     int a = (base + 4 * e + 1) & 0x7fff;
-                    uint16_t w1 = a % 4 == 0 ? R.snowboar_board__DOT__u_vmem__DOT__g_sbuf__BRA__0__KET____DOT__m[a >> 2]
-                                : a % 4 == 1 ? R.snowboar_board__DOT__u_vmem__DOT__g_sbuf__BRA__1__KET____DOT__m[a >> 2]
-                                : a % 4 == 2 ? R.snowboar_board__DOT__u_vmem__DOT__g_sbuf__BRA__2__KET____DOT__m[a >> 2]
-                                :              R.snowboar_board__DOT__u_vmem__DOT__g_sbuf__BRA__3__KET____DOT__m[a >> 2];
+                    uint16_t w1 = a % 4 == 0 ? SB(0)
+                                : a % 4 == 1 ? SB(1)
+                                : a % 4 == 2 ? SB(2)
+                                :              SB(3);
                     int rely = (ln - (w1 & 0x1ff)) & 0x1ff;
                     if ((w1 & 0x200) && rely < ((((w1 >> 12) & 15) + 1) << 4)) left = true;
                 }
@@ -831,6 +844,12 @@ int main(int argc, char** argv) {
         }
         const bool frozen = R.snowboar_board__DOT__dbg_ss & 0x80;
         if (frozen) pic_spoiled = true;
+        // (frozen or waiting to let go, snowboar_state's E_FROZEN and E_WAIT: not a load's writes)
+        const int est = R.snowboar_board__DOT__dbg_est;
+        const bool held = frozen && (est == 2 || est == 3);
+        if (held && !held_prev) { held_n++; held_k = 0; }
+        if (!held) held_from = false;
+        held_prev = held;
         if (t->snd_sample && after) {
             uint32_t when = (uint32_t)(cyc - letgo_cyc);
             uint8_t b8[8] = { (uint8_t)t->snd_l, (uint8_t)(t->snd_l >> 8), (uint8_t)t->snd_r, (uint8_t)(t->snd_r >> 8),
@@ -956,6 +975,20 @@ int main(int argc, char** argv) {
                     pic_n++; pic_snd = 0;
                 }
                 pic_spoiled = frozen;
+                if (fheld && held_from) {
+                    fprintf(fheld, "%d %d %08x\n", held_n, held_k, crc_add(0, img.data(), img.size()));
+                    if (held_dump) {
+                        char fn[1024];
+                        snprintf(fn, sizeof fn, "%s/held_%02d_%03d.ppm", outdir.c_str(), held_n, held_k);
+                        if (FILE* f = fopen(fn, "wb")) {
+                            fprintf(f, "P6\n384 240\n255\n");
+                            fwrite(img.data(), 1, img.size(), f);
+                            fclose(f);
+                        }
+                    }
+                    held_k++;
+                }
+                held_from = held;
                 if (scene) save_pic(frame);
                 else { pic_pending = true; pic_lines = 0; }
                 if (scene) { if (frame >= 2) fold_sprites(); else spr_max = spr_cut = spr_cells = 0; frame++; }
@@ -984,6 +1017,7 @@ int main(int argc, char** argv) {
     if (after_snd) fclose(after_snd);
     if (fpics) fclose(fpics);
     if (fboard) fclose(fboard);
+    if (fheld) fclose(fheld);
     if (trace) fclose(trace);
     if (ticks) fclose(ticks);
     if (audio) fclose(audio);

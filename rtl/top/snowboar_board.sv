@@ -365,7 +365,7 @@ wire [14:0] spr_a;   wire [15:0] spr_q;   wire [9:0] spr_n0, spr_n1;
 wire [11:0] pal_a;   wire [15:0] pal_q;
 wire        ss_sb, ss_sb_we;
 wire [14:0] ss_sb_a;
-wire [15:0] ss_sb_d;
+wire [15:0] ss_sb_d, ss_sb_q;
 snowboar_vmem u_vmem (
     .clk(clk), .rst(cpu_rst),
     .cpu_addr(vmem_addr), .cpu_uds(vmem_uds), .cpu_lds(vmem_lds), .cpu_we(vmem_we),
@@ -378,7 +378,7 @@ snowboar_vmem u_vmem (
     .snap(board_irq), .copying(vram_copying), .spr_a(spr_a), .spr_q(spr_q),
     .spr_n0(spr_n0), .spr_n1(spr_n1),
     .pal_a(pal_a), .pal_q(pal_q),
-    .ss_sb(ss_sb), .ss_sb_a(ss_sb_a), .ss_sb_we(ss_sb_we), .ss_sb_d(ss_sb_d),
+    .ss_sb(ss_sb), .ss_sb_a(ss_sb_a), .ss_sb_we(ss_sb_we), .ss_sb_d(ss_sb_d), .ss_sb_q(ss_sb_q),
     .ss_ai(aux_i), .ss_awe(aux_we), .ss_ad(aux_d), .ss_aq(vmem_aq)
 );
 
@@ -478,7 +478,7 @@ snowboar_state u_state (
     .ss_bus(ss_bus), .ss_as(ss_as), .ss_a(ss_a), .ss_d(ss_d), .ss_rw(ss_rw),
     .bus_q(ss_bus_q), .bus_rdy(ss_bus_rdy),
     .snd_a(ss_snd_a), .snd_we(ss_snd_we), .snd_d(ss_snd_d), .snd_q(ss_snd_q),
-    .sb_en(ss_sb), .sb_a(ss_sb_a), .sb_we(ss_sb_we), .sb_d(ss_sb_d), .sb_q(spr_q),
+    .sb_en(ss_sb), .sb_a(ss_sb_a), .sb_we(ss_sb_we), .sb_d(ss_sb_d), .sb_q(ss_sb_q),
     .ee_en(ss_ee), .ee_a(ss_ee_a), .ee_we(ss_ee_we), .ee_d(ss_ee_d), .ee_q(ss_ee_q),
     .aux_i(aux_i), .aux_we(aux_we), .aux_d(aux_d), .aux_q(board_aq | main_aq | vmem_aq)
 );
