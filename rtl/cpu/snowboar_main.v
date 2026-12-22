@@ -73,8 +73,10 @@ module snowboar_main (
     input  wire        ss_freeze,      // board time stopped
     input  wire        ss_rst68,       // the 68000 in reset (a load)
     input  wire        ss_run68,       // the 68000 clocked alone (a load)
-    input  wire        ss_park68, ss_parkdisp68,
-    output wire        fx_atstart, fx_atdisp, fx_busidle,
+    input  wire        ss_take,        // (a save) the clock it stops at: ss_freeze from the next
+    input  wire        ss_park68, ss_parkdisp68,    // (a load's)
+    output wire        cpu_ph1,        // the 68000's next enable is a phi1
+    output wire        fx_atstart, fx_atdisp, fx_busidle, fx_busdone,
     output wire [9:0]  fx_uaddr,
     output wire [31:0] fx_regq, fx_pc,
     output wire [15:0] fx_sr, fx_misc, fx_grpdisp, fx_clk,
@@ -103,7 +105,7 @@ module snowboar_main (
     input  wire [15:0] ss_ee_d,
     output wire [15:0] ss_ee_q,
     output wire        ee_sweeping,
-    // board words 3, 4 (the clock), 10 (irq_pending, bit 0), 11-19
+    // board words 3, 4 (the clock), 10 (irq_pending, bit 0, and IPL, bit 2), 11-19
     input  wire [4:0]  ss_ai,
     input  wire        ss_awe,
     input  wire [15:0] ss_ad,
@@ -154,7 +156,7 @@ module snowboar_main (
         .iEdb(cpu_iEdb), .oEdb(c_oEdb), .eab(c_eab),
 
         .ssPark(ss_park68), .ssParkDisp(ss_parkdisp68),
-        .ssAtStart(fx_atstart), .ssAtDisp(fx_atdisp), .ssBusIdle(fx_busidle),
+        .ssAtStart(fx_atstart), .ssAtDisp(fx_atdisp), .ssBusIdle(fx_busidle), .ssBusDone(fx_busdone),
         .ssUaddr(fx_uaddr),
         .ssRegA(fx_rega), .ssRegQ(fx_regq), .ssRegWe(fx_regwe), .ssRegD(fx_regd),
         .ssPc(fx_pc), .ssSr(fx_sr),
@@ -241,15 +243,12 @@ module snowboar_main (
     wire bus_busy  = cs_rom & rw_rd & ~prog_data_ok;
     wire sram_wait;
     wire dtack_raw;
-    // The 68000 parked at its boundary, its bus idle, for a save state: no
-    // enable reaches it, and one decided the clock before is taken back.
-    wire veto = ss_park68 & fx_atstart & fx_busidle & ~ss_run68;
     snowboar_cpu_clk u_clk (
         .rst(rst), .clk(clk), .run(game_run),
         .ASn(c_ASn), .rom_wait(bus_busy | (sram_wait & rw_rd)), .hold((sram_wait & ~rw_rd) | cpu_hold),
         .cpu_cen(cpu_cen), .cpu_cenb(cpu_cenb), .tick(cpu_tick), .mid(cpu_mid),
         .DTACKn(dtack_raw), .owed(cpu_owed), .lost(cpu_lost),
-        .freeze(ss_freeze), .veto(veto),
+        .freeze(ss_freeze), .take(ss_take), .ph1_due(cpu_ph1),
         .ss_ai(ss_ai), .ss_awe(ss_awe), .ss_ad(ss_ad), .ss_aq(clk_aq)
     );
 
@@ -317,7 +316,10 @@ module snowboar_main (
 
             if (~c_ASn) VPAn <= (c_fc == 3'd7) ? 1'b0 : 1'b1;
             else        VPAn <= 1'b1;
-            if (ss_awe && ss_ai == 5'd10) irq_pending <= ss_ad[0];
+            if (ss_awe && ss_ai == 5'd10) begin
+                irq_pending <= ss_ad[0];
+                IPL_n       <= ~ss_ad[2];      // (saved with a phi1 landing, it does not follow)
+            end
 
             if (wr_ack) begin
                 if (fc == 3'd7) begin
@@ -332,7 +334,7 @@ module snowboar_main (
         end
     end
 
-    assign ss_aq = in_aq | ee_aq | prot_aq | clk_aq | (ss_ai == 5'd10 ? {15'd0, irq_pending} : 16'd0);
+    assign ss_aq = in_aq | ee_aq | prot_aq | clk_aq | (ss_ai == 5'd10 ? {13'd0, ~IPL_n, 1'b0, irq_pending} : 16'd0);
 
     // One request a bus cycle, once its data strobes are out (a write's come
     // a phase after AS); `sram_done` until they fall, so a read-modify-write

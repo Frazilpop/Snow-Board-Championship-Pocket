@@ -24,6 +24,7 @@ module snowboar_gae1_sound #(
     input  wire        clk,
     input  wire        rst,
     input  wire        tick,
+    output wire        computing,        // busy, but for the clock of the tick itself
     output wire        busy,
 
     input  wire        cs_sound,
@@ -90,7 +91,8 @@ module snowboar_gae1_sound #(
     localparam [3:0] IDLE=0, CHK=1, A1SET=2, A1WAIT=3, VL=4, VLW=5, RDEC=6,
                      A2WAIT=7, VR=8, VRW=9, ACC=10, NXT=11, OUTP=12, VLB=13;
     reg [3:0]  st;
-    assign busy = (TICKDIV != 0) && (tick_due || cen || st != 4'd0);
+    assign computing = (TICKDIV != 0) && (cen || st != 4'd0);
+    assign busy = tick_due || computing;
     reg [2:0]  ch;
     reg [5:0]  base;
     reg [3:0]  vl, vr, typ;

@@ -9,20 +9,23 @@
 #   tools/pocket/state_test.sh set <set> [first every last [frames]]
 #       One run plays the inputs and never saves. Another, on the same inputs,
 #       saves from frame <first> to <last> at every <every>: its pictures,
-#       samples and 68000 accesses must be the first's. Then every file is
+#       samples (to the clock) and 68000 accesses must be the first's. Then every file is
 #       loaded into a board that has only run its start-up, read back (the
 #       same file), let go, and held to the run that never saved for
-#       <frames> (300).
+#       <frames> (300). The board clocks lost must be the first's too, frame
+#       for frame, and each save must freeze in the frame it was asked in.
+#       SPREAD=<lines> asks each time that many lines further round the frame
+#       (they come with IRQ 6 otherwise).
 #   tools/pocket/state_test.sh refuse <set> <another set>
 #       Files of the other set, of this one with another ROM sum, size or
 #       version, and of zeros: each refused, the game's pictures, samples and
 #       accesses those of a run that was sent nothing.
 #   tools/pocket/state_test.sh pocket <set> <frame>
-#       A saving run and one loaded from its file, the same to the clock, the
-#       sound too. Then through pocket_state.sv with the bridge's clock: the
-#       same file as the board's own window gives, a save with the Pocket's
-#       menu open, loads at the bridge's fastest, a wake (the file under the
-#       Pocket's reset), each held to the run that never saved.
+#       A saving run and one loaded from its file, the same. Then through
+#       pocket_state.sv with the bridge's clock: the same file as the board's
+#       own window gives, a save with the Pocket's menu open, loads at the
+#       bridge's fastest, a wake (the file under the Pocket's reset), each
+#       held to the run that never saved.
 #   tools/pocket/state_test.sh still <set> <frame>
 #       A save read out at the pace the Pocket reads one (about 159 KB a
 #       second, 83 pictures): every picture shown meanwhile must be the same
@@ -65,9 +68,18 @@ set)
     else
         rm -rf "$d"; mkdir -p "$d"; run "$d/ref" "$s" $((last + n + 20)) & slot
     fi
-    run "$d/sav" "$s" $((last + 5)) --state-save "$first" "$d/s" --save-every "$every" &
+    run "$d/sav" "$s" $((last + 5)) --state-save "$first" "$d/s" --save-every "$every" ${SPREAD:+--save-spread "$SPREAD"} &
     wait
-    same "$s saving against never saving" "$d/ref" "$d/sav" --min $((last - 5))
+    # (each save leaves out the picture it froze in)
+    same "$s saving against never saving" "$d/ref" "$d/sav" --clock --min $((last - 5 - (last - first) / every - 1))
+    t=$(awk -F, 'FNR == 1 { next } FNR == NR { r[$1] = $10; next }
+        { n++; a += r[$1]; b += $10; if (r[$1] != $10) { d++; if (d == 1) f = $1 } }
+        END { printf "%d frames, %d lost never saving, %d saving", n, a, b; if (d) printf ", %d frames differ, the first %d", d, f; exit !(n && !d) }' \
+        "$d/ref/stats.csv" "$d/sav/stats.csv"); ok $? "$s board clocks lost: $t"
+    t=$(sed -n 's/.*asked in \([0-9]*\) at line [0-9-]*, at \([0-9]*\) \([0-9]*\) clocks on, IPL \([0-7]\) sampled \([0-7]\) \([0-7]\).*/\1 \2 \3 \4 \5 \6/p' "$d/sav/log" |
+        awk '{ n++; if ($1 != $2) l++; if ($3 > m) m = $3; if ($4 != $5 || $5 != $6) i++ }
+        END { printf "%d saves, %d late, %d clocks to the freeze at most, %d with the IPL samples unsettled", n, l, m, i; exit !(n && !l) }')
+    ok $? "$s each save froze in its frame: $t"
     files=("$d"/s_*.sta); i=0
     for f in "${files[@]}"; do
         slot; b=$(basename "$f" .sta)
@@ -116,7 +128,7 @@ pocket)
     run "$d/l" "$s" 100000 $L --resave "$d/br.again" & slot
     run "$d/wake" "$s" 100000 $L --pocket-reset & slot
     run "$d/lmenu" "$s" 100000 --state-load "$d/menu.sta" --load-at 20 --pocket --after "$n" & wait
-    same "saved beside loaded" "$d/win" "$d/lwin" --clock --min $((n - 1))
+    same "saved beside loaded" "$d/win" "$d/lwin" --min $((n - 1))
     samefile "$d/br.sta" "$d/br.again"; ok $? "loaded through the bridge and read back"
     for k in l wake lmenu; do same "loaded ($k)" "$d/ref" "$d/$k" --min $((n - 5)); done ;;
 still)

@@ -9,8 +9,9 @@
 # leaves out a picture the board was frozen for part of and a loaded run's
 # first frame (it starts at the let-go), so every line it wrote counts.
 # --clock also compares the sound clock by clock: for a saving run against one
-# loaded from its file, which go on in step to the clock. Against a run that
-# never saved the same samples fall a few clocks elsewhere. --min N: at least N
+# that never saved, which it goes on in step with to the clock. A loaded run
+# starts with the ROM's line caches empty, and its samples can fall a few
+# clocks elsewhere. --min N: at least N
 # frames must have been there to compare.
 import sys
 

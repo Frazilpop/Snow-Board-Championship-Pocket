@@ -64,6 +64,9 @@
 //                        same frames of the game whatever the freeze took
 //   --save-every N       (with --state-save) and again N frames after each
 //                        let-go, FILE then FILE_<frame>.sta
+//   --save-spread L      (with --state-save) each ask waits for a line of its frame,
+//                        L further round each time (0 at the first), rather
+//                        than coming with IRQ 6 every time
 //   --state-load FILE    writes FILE into the board at video frame --load-at
 //                        (20) and lets it go; from there its frames and
 //                        pictures are numbered as the saving run's, and the
@@ -177,6 +180,7 @@ int main(int argc, char** argv) {
     int trace_from = 0;
     bool data_only = false;
     long long release = 0;
+    int save_spread = 0, save_k = 0;      // --save-spread, the asks made
     int save_frame = -1, save_every = 0, load_frame = 20, after_frames = 300, game = -1;
     std::string save_path, load_path, resave_path;
     bool crc_all = false;
@@ -200,6 +204,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--state-save") && i + 2 < argc)  { save_frame = atoi(argv[++i]); save_path = absolute(argv[++i]); }
         else if (!strcmp(argv[i], "--state-load") && i + 1 < argc)  load_path = absolute(argv[++i]);
         else if (!strcmp(argv[i], "--save-every") && i + 1 < argc)  save_every = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--save-spread") && i + 1 < argc) save_spread = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--load-at") && i + 1 < argc)     load_frame = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--resave") && i + 1 < argc)      resave_path = absolute(argv[++i]);
         else if (!strcmp(argv[i], "--after") && i + 1 < argc)       after_frames = atoi(argv[++i]);
@@ -589,7 +594,9 @@ int main(int argc, char** argv) {
         FILE* f = fopen((load_path + ".frame").c_str(), "r");
         if (f) { if (fscanf(f, "%d %d", &froze_at, &froze_pic) != 2) froze_at = -1; fclose(f); }
     }
-    unsigned frz_voices = 0;
+    unsigned frz_voices = 0, frz_ipl = 0;
+    int ask_frame = 0, ask_line = 0;
+    unsigned long long ask_cyc = 0, frz_cyc = 0;
     auto write_state = [&](std::string path) {
         if (save_every && !reading_resave) { char n[32]; snprintf(n, sizeof n, "_%05d.sta", frame); path += n; }
         FILE* f = fopen(path.c_str(), "wb");
@@ -597,9 +604,11 @@ int main(int argc, char** argv) {
         for (int k = 0; k < NW; k++) { uint8_t b2[2] = { (uint8_t)(sbuf[k] >> 8), (uint8_t)sbuf[k] }; fwrite(b2, 1, 2, f); }
         fclose(f);
         unsigned pc = (unsigned)sbuf[0x62] << 16 | sbuf[0x63];
-        fprintf(stderr, "state: %s: froze in frame %u, line %u, dot %u, PC %06x%s, CG-1V voices playing %d\n",
+        fprintf(stderr, "state: %s: froze in frame %u, line %u, dot %u, PC %06x%s, CG-1V voices playing %d, "
+                "asked in %d at line %d, at %d %llu clocks on, IPL %d sampled %d %d\n",
                 path.c_str(), (unsigned)sbuf[0x0f] | (unsigned)sbuf[0x0e] << 16, sbuf[0x20], sbuf[0x21], pc,
-                sbuf[0x68] ? " (STOP)" : "", __builtin_popcount(frz_voices));
+                sbuf[0x68] ? " (STOP)" : "", __builtin_popcount(frz_voices), ask_frame, ask_line, frame,
+                frz_cyc - ask_cyc, frz_ipl >> 6, (frz_ipl >> 3) & 7, frz_ipl & 7);
         f = fopen((path + ".frame").c_str(), "w");
         fprintf(f, "%d %d\n", frame, pic_n);
         fclose(f);
@@ -740,15 +749,21 @@ int main(int argc, char** argv) {
         if (!br) { t->ss_save = 0; t->ss_go = 0; t->ss_rd = 0; t->ss_wr = 0; }
         if (!br) switch (wst) {
         case W_IDLE:
-            if (!save_path.empty() && load_path.empty() && frame >= save_frame) { wst = W_ASK; reading_resave = false; }
+            if (!save_path.empty() && load_path.empty() && frame >= save_frame &&
+                (!save_spread || (int)R.snowboar_board__DOT__u_video__DOT__u_timing__DOT__vcnt == save_k * save_spread % 264)) { wst = W_ASK; reading_resave = false; }
             else if (!load_path.empty() && frame >= load_frame) { wst = W_WRITE; wk = 0; wc = 0; }
             break;
         case W_ASK:
-            t->ss_save = 1; wc = 0; wst = W_ASKWAIT; break;
+            t->ss_save = 1; wc = 0; wst = W_ASKWAIT;
+            ask_frame = frame; ask_line = (int)R.snowboar_board__DOT__u_video__DOT__u_timing__DOT__vcnt; ask_cyc = cyc; save_k++;
+            break;
         case W_ASKWAIT:
             if (++wc < 12) break;
             if (t->ss_status == 3) { fprintf(stderr, "state: the save found no point (error)\n"); return 1; }
-            if (t->ss_status == 2) { frz_voices = R.snowboar_board__DOT__dbg_voices; wst = W_READ; wk = 0; wc = 0; }
+            if (t->ss_status == 2) {
+                frz_voices = R.snowboar_board__DOT__dbg_voices; frz_ipl = R.snowboar_board__DOT__dbg_ipl; frz_cyc = cyc;
+                wst = W_READ; wk = 0; wc = 0;
+            }
             break;
         case W_READ:
             if (wc == 0) {

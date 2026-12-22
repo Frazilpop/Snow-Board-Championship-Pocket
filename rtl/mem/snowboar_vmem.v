@@ -57,6 +57,7 @@ module snowboar_vmem (
     // the sprite buffer
     input  wire        snap,
     output wire        copying,
+    output wire        cp_busy,          // copying, but for the clock of snap itself
     input  wire [14:0] spr_a,
     output wire [15:0] spr_q,
     output reg  [9:0]  spr_n0, spr_n1,  // each half of the list: its last enabled entry + 1
@@ -169,7 +170,8 @@ always @(posedge clk) begin
         if (cp_row == 13'h1fff) cp_run <= 1'b0;
     end
 end
-assign copying = snap | cp_run | cp_wr;
+assign cp_busy = cp_run | cp_wr;
+assign copying = snap | cp_busy;
 
 // The list's length in each half, one past its last enabled entry: entry e
 // of half h is row 512h + e, enabled by bit 9 of its word 1. The sprite

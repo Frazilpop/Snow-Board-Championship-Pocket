@@ -26,12 +26,13 @@
 // measured against MAME, its CPU fell 3.4% behind and took IRQs on other
 // instructions.
 //
-// Save states (rtl/top/snowboar_state.sv): `freeze` stops board time as
-// `run` low does. `veto` is high while the 68000 is parked at an
-// instruction boundary for one: an enable decided the clock before it got
-// there would land on a CPU that cannot use it, so that clock's phi1 and tick
-// are masked and the tick given back, as if it had never been decided. Its
-// credit, acc and ph are words of the state (ss_*).
+// Save states (rtl/top/snowboar_state.sv): `take` is the clock a save stops
+// at, `freeze` every clock after it until the let-go. In all of them every
+// register here holds, the enable decided the clock before with them, and
+// none is given; the clock after the let-go is `take`'s own over again, with
+// that enable landing. So board time cannot tell the freeze was there.
+// `ph1_due` says the 68000's next enable, landing now or still to come, is a
+// phi1. Credit, acc, ph and the enable are words of the state (ss_*).
 
 `timescale 1ns/1ps
 `default_nettype none
@@ -52,9 +53,10 @@ module snowboar_cpu_clk (
     output reg  lost,           // a clock dropped with the credit full
 
     // save states
-    input  wire freeze,         // board time stopped: no credit, no clocks
-    input  wire veto,           // the 68000 parked: this clock's phi1 taken back
-    input  wire [4:0]  ss_ai,   // the state's board words: 3 {ph, credit}, 4 acc
+    input  wire freeze,         // board time held
+    input  wire take,           // the clock before freeze, held already
+    output wire ph1_due,        // the next enable is a phi1
+    input  wire [4:0]  ss_ai,   // the state's board words: 3 {ph, the enable, credit}, 4 acc
     input  wire        ss_awe,
     input  wire [15:0] ss_ad,
     output reg  [15:0] ss_aq
@@ -64,46 +66,45 @@ reg  [5:0]  acc;
 reg  [12:0] credit;
 reg         ph;                 // 0: phi1 next, 1: phi2 next
 reg         cen_q, tick_q;
-wire        run_s = run && !freeze;
-wire        gain = run_s && (acc >= 6'd33);
+reg         cenb_q;
+wire        held = freeze || take;
+wire        gain = run && (acc >= 6'd33);
 // Enables are registered: one may still land in the clock after AS falls,
 // which is S3, two phases before the 68000 samples DTACK.
-wire        go   = run_s && !rom_wait && !hold && !veto;
-// a phi1 this clock that the parked 68000 would waste: taken back
-wire        back = cen_q && veto;
-wire [13:0] refund = {1'b0, credit} + {13'd0, gain} + 14'd1;
+wire        go   = run && !rom_wait && !hold;
+assign      ph1_due = (cen_q || !ph) && !cenb_q;
 always @(*) begin
-    cpu_cen = cen_q && !veto;
-    tick    = tick_q && !veto;
+    cpu_cen  = cen_q  && !held;
+    cpu_cenb = cenb_q && !held;
+    tick     = tick_q && !held;
 end
 
 always @(posedge clk) begin
     if (rst) begin
         acc <= 6'd0; credit <= 13'd0; ph <= 1'b0;
-        cen_q <= 1'b0; cpu_cenb <= 1'b0; tick_q <= 1'b0; lost <= 1'b0;
+        cen_q <= 1'b0; cenb_q <= 1'b0; tick_q <= 1'b0; lost <= 1'b0;
+    end else if (held) begin
+        lost <= 1'b0;
+        if (ss_awe && ss_ai == 5'd3) begin
+            ph <= ss_ad[15]; cen_q <= ss_ad[14]; tick_q <= ss_ad[14]; credit <= ss_ad[12:0];
+        end
+        if (ss_awe && ss_ai == 5'd4) acc <= ss_ad[5:0];
     end else begin
-        if (run_s) acc <= gain ? acc + 6'd15 - 6'd48 : acc + 6'd15;
-        cen_q <= 1'b0; cpu_cenb <= 1'b0; tick_q <= 1'b0; lost <= 1'b0;
+        if (run) acc <= gain ? acc + 6'd15 - 6'd48 : acc + 6'd15;
+        cen_q <= 1'b0; cenb_q <= 1'b0; tick_q <= 1'b0; lost <= 1'b0;
         if (go && !ph && (credit != 13'd0 || gain)) begin
             cen_q <= 1'b1; tick_q <= 1'b1; ph <= 1'b1;
             credit  <= credit + {12'd0, gain} - 13'd1;
         end else begin
-            if (back) begin
-                // (veto holds go low; at the credit's top a tick is dropped, as ever)
-                credit <= refund[13] ? 13'h1fff : refund[12:0];
-                lost   <= refund[13];
-                ph     <= 1'b0;
-            end else if (credit != 13'h1fff) credit <= credit + {12'd0, gain};
+            if (credit != 13'h1fff) credit <= credit + {12'd0, gain};
             else lost <= gain;
-            if (go && ph) begin cpu_cenb <= 1'b1; ph <= 1'b0; end
+            if (go && ph) begin cenb_q <= 1'b1; ph <= 1'b0; end
         end
-        if (ss_awe && ss_ai == 5'd3) begin ph <= ss_ad[15]; credit <= ss_ad[12:0]; end
-        if (ss_awe && ss_ai == 5'd4) acc <= ss_ad[5:0];
     end
 end
 always @(*)
     case (ss_ai)
-    5'd3:    ss_aq = {ph, 2'b00, credit};
+    5'd3:    ss_aq = {ph, cen_q, 1'b0, credit};
     5'd4:    ss_aq = {10'd0, acc};
     default: ss_aq = 16'd0;
     endcase

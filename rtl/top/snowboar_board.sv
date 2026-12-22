@@ -177,6 +177,10 @@ wire cpu_tick, cpu_lost;
 wire snd_busy;
 wire vram_copying;
 wire cpu_hold = snd_busy | vram_copying;
+// the same from registers alone: a save's point is looked for with it, and
+// may take back the very tick that would have started one
+wire snd_computing, vram_cp_busy;
+wire cpu_hold_q = snd_computing | vram_cp_busy;
 
 // board_irq is the tick's own clock, not a register after it: snowboar_main
 // takes it to IPL in two clocks, so IPL always changes after this tick's phi2
@@ -301,6 +305,7 @@ wire [15:0] fx_sr, fx_misc, fx_grpdisp, fx_clk;
 wire [4:0]  fx_rega;
 wire        fx_regwe, fx_srwe, fx_miscwe, fx_grpwe, fx_clkwe;
 wire [15:0] fx_srd, fx_miscd, fx_grpd, fx_clkd;
+wire        ss_take, cpu_ph1, fx_busdone;
 wire        ss_park68, ss_parkdisp68, ss_rst68, ss_run68, ss_vec;
 wire [31:0] ss_vec_sp, ss_vec_pc;
 wire        cpu_asn, cpu_vec3;
@@ -329,6 +334,7 @@ snowboar_main u_main (
     .eep_addr(eep_addr), .eep_we(eep_we), .eep_din(eep_din), .eep_dout(eep_dout),
     .eep_changed_clr(eep_changed_clr), .eep_changed(eep_changed),
     .ss_freeze(ss_freeze), .ss_rst68(ss_rst68), .ss_run68(ss_run68),
+    .ss_take(ss_take), .cpu_ph1(cpu_ph1), .fx_busdone(fx_busdone),
     .ss_park68(ss_park68), .ss_parkdisp68(ss_parkdisp68),
     .fx_atstart(fx_atstart), .fx_atdisp(fx_atdisp), .fx_busidle(fx_busidle), .fx_uaddr(fx_uaddr),
     .fx_regq(fx_regq), .fx_pc(fx_pc), .fx_sr(fx_sr), .fx_misc(fx_misc),
@@ -350,7 +356,7 @@ wire [5:0]  ss_snd_a;
 wire        ss_snd_we;
 wire [15:0] ss_snd_d, ss_snd_q;
 snowboar_gae1_sound #(.TICKDIV(SND_DEN), .TICKNUM(SND_NUM)) u_snd (
-    .clk(clk), .rst(cpu_rst), .tick(cpu_tick), .busy(snd_busy),
+    .clk(clk), .rst(cpu_rst), .tick(cpu_tick), .busy(snd_busy), .computing(snd_computing),
     .cs_sound(sndreg_cs), .cpu_aw(vmem_addr[7:1]), .cpu_we(sndreg_we),
     .cpu_uds(vmem_uds), .cpu_lds(vmem_lds), .cpu_wdata(vmem_wdata), .cpu_rdata(snd_rdata),
     .rom_addr(snd_ra), .rom_cs(snd_cs), .rom_data(snd_byte), .rom_ok(snd_ok),
@@ -375,7 +381,7 @@ snowboar_vmem u_vmem (
     .tp0_rd(tp0_rd), .tp0_idx(tp0_idx), .tp1_rd(tp1_rd), .tp1_idx(tp1_idx), .tp1_gnt(tp1_gnt),
     .tp_q(tp_q),
     .wrd_a(wrd_a), .wrd_q(wrd_q),
-    .snap(board_irq), .copying(vram_copying), .spr_a(spr_a), .spr_q(spr_q),
+    .snap(board_irq), .copying(vram_copying), .cp_busy(vram_cp_busy), .spr_a(spr_a), .spr_q(spr_q),
     .spr_n0(spr_n0), .spr_n1(spr_n1),
     .pal_a(pal_a), .pal_q(pal_q),
     .ss_sb(ss_sb), .ss_sb_a(ss_sb_a), .ss_sb_we(ss_sb_we), .ss_sb_d(ss_sb_d), .ss_sb_q(ss_sb_q),
@@ -464,6 +470,7 @@ snowboar_state u_state (
     .ss_addr(ss_addr), .ss_rd(ss_rd), .ss_do(ss_do), .ss_wr(ss_wr), .ss_di(ss_di),
     .dl_wr(dl_wr), .dl_data(dl_data),
     .vpos(pos_v), .hpos(pos_h), .ce_pix(ce_pix_r), .pause(pause),
+    .ss_take(ss_take), .cpu_ph1(cpu_ph1), .fx_busdone(fx_busdone),
     .ss_park68(ss_park68), .ss_parkdisp68(ss_parkdisp68), .ss_rst68(ss_rst68), .ss_run68(ss_run68),
     .fx_atstart(fx_atstart), .fx_atdisp(fx_atdisp), .fx_busidle(fx_busidle), .fx_uaddr(fx_uaddr),
     .fx_regq(fx_regq), .fx_pc(fx_pc), .fx_sr(fx_sr), .fx_misc(fx_misc),
@@ -473,7 +480,7 @@ snowboar_state u_state (
     .fx_srd(fx_srd), .fx_miscd(fx_miscd), .fx_grpd(fx_grpd), .fx_clkd(fx_clkd),
     .ss_vec(ss_vec), .ss_vec_sp(ss_vec_sp), .ss_vec_pc(ss_vec_pc),
     .cpu_asn(cpu_asn), .cpu_vec3(cpu_vec3), .cpu_ipl_n(cpu_ipl_n),
-    .cpu_hold(cpu_hold), .ee_sweeping(ee_sweeping),
+    .cpu_hold(cpu_hold_q), .ee_sweeping(ee_sweeping),
     .ss_freeze(ss_freeze), .ss_sysrst(ss_sysrst), .ss_cinval(ss_cinval),
     .ss_bus(ss_bus), .ss_as(ss_as), .ss_a(ss_a), .ss_d(ss_d), .ss_rw(ss_rw),
     .bus_q(ss_bus_q), .bus_rdy(ss_bus_rdy),
@@ -502,7 +509,7 @@ wire [31:0] dbg_pc     /*verilator public_flat_rd*/ = fx_pc;
 wire [15:0] dbg_fxclk  /*verilator public_flat_rd*/ = fx_clk;
 wire [15:0] dbg_fxmisc /*verilator public_flat_rd*/ = fx_misc;
 wire [15:0] dbg_fxsr   /*verilator public_flat_rd*/ = fx_sr;
-wire [7:0]  dbg_cpu    /*verilator public_flat_rd*/ = {u_main.enPhi1, u_main.enPhi2, u_main.veto, cpu_asn,
+wire [7:0]  dbg_cpu    /*verilator public_flat_rd*/ = {u_main.enPhi1, u_main.enPhi2, ss_take, cpu_asn,
                                                        u_main.c_fc, u_main.IPL_n};
 wire [7:0]  dbg_ss     /*verilator public_flat_rd*/ = {ss_freeze, ss_park68, ss_parkdisp68, ss_rst68, ss_run68,
                                                        ss_vec, fx_atstart, fx_atdisp};
@@ -514,6 +521,8 @@ wire [11:0] dbg_wclk   /*verilator public_flat_rd*/ = {u_main.u_cpu.waitBusCycle
                                                        u_main.u_cpu.Vpai};
 wire [7:0]  dbg_voices /*verilator public_flat_rd*/ = {1'b0, u_snd.active[6], u_snd.active[5], u_snd.active[4],
                                                        u_snd.active[3], u_snd.active[2], u_snd.active[1], u_snd.active[0]};
+// the 68000's IPL: the pins, fx68k's first sample of them, its second
+wire [8:0]  dbg_ipl    /*verilator public_flat_rd*/ = {~u_main.cpu_ipl_n, u_main.u_cpu.rIpl, u_main.u_cpu.iIpl};
 `endif
 
 endmodule

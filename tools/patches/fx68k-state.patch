@@ -1,5 +1,5 @@
 diff --git a/hdl/fx68k.sv b/hdl/fx68k.sv
-index 59d6393..a260ab7 100644
+index 59d6393..6aaa204 100644
 --- a/hdl/fx68k.sv
 +++ b/hdl/fx68k.sv
 @@ -159,7 +159,27 @@ module fx68k(
@@ -19,7 +19,7 @@ index 59d6393..a260ab7 100644
 +	// there can be put back. The register file has a port; SR, the
 +	// exception latches and the clock-phase state are read and can be loaded.
 +	input ssPark, input ssParkDisp,
-+	output ssAtStart, output ssAtDisp, output ssBusIdle,
++	output ssAtStart, output ssAtDisp, output ssBusIdle, output ssBusDone,
 +	output [9:0] ssUaddr,
 +	input [4:0] ssRegA, output [31:0] ssRegQ, input ssRegWe, input [31:0] ssRegD,
 +	output [31:0] ssPc, output [15:0] ssSr,
@@ -50,7 +50,19 @@ index 59d6393..a260ab7 100644
  		else begin
  		case( tState)
  		T0: if( Clks.enPhi2) tState <= T4;
-@@ -351,16 +374,21 @@ module fx68k(
+@@ -237,6 +260,11 @@ module fx68k(
+ 			// BRi <= rBR;
+ 			// Halti <= rHALT;			
+ 		end	
++		// Save states: IPL's two phi2 samples, with the clock-phase state
++		if( ssClkWe) begin
++			rIpl <= ssClkD[12:10];
++			iIpl <= ssClkD[15:13];
++		end
+ 	end
+ 
+ 	// Instantiate micro and nano rom
+@@ -351,16 +379,21 @@ module fx68k(
  
  	uaddrDecode uaddrDecode( .opcode( Ir), .a1, .a2, .a3, .isPriv, .isIllegal, .isLineA, .isLineF, .lineBmap());
  
@@ -75,16 +87,16 @@ index 59d6393..a260ab7 100644
  
  	nDecoder3 nDecoder( .Clks, .Nanod, .Irdecod, .enT2, .enT4, .microLatch, .nanoLatch);
  	
-@@ -370,7 +398,7 @@ module fx68k(
+@@ -370,7 +403,7 @@ module fx68k(
  		.aob0, .isWrite( Nanod.isWrite), .isRmc( Nanod.isRmc), .isByte( busIsByte), .busAvail,
  		.bciWrite, .addrOe, .bgBlock, .waitBusCycle, .busStarting, .busAddrErr,
  		.rDtack, .BeDebounced, .Vpai,
 -		.ASn, .LDSn, .UDSn, .eRWn);
-+		.ASn, .LDSn, .UDSn, .eRWn, .ssIdle( ssBusIdle), .ssHold( ssWait));
++		.ASn, .LDSn, .UDSn, .eRWn, .ssIdle( ssBusIdle), .ssDone( ssBusDone), .ssHold( ssWait));
  		
  	busArbiter busArbiter( .Clks, .BRi, .BgackI, .Halti, .bgBlock, .busAvail, .BGn);
  		
-@@ -442,6 +470,10 @@ module fx68k(
+@@ -442,6 +475,10 @@ module fx68k(
  					intPend <= 1'b0;
  			end			
  		end
@@ -95,7 +107,7 @@ index 59d6393..a260ab7 100644
  		
  		if( Clks.extReset) begin
  			inl <= '1;
-@@ -451,6 +483,8 @@ module fx68k(
+@@ -451,6 +488,8 @@ module fx68k(
  			updIll <= microLatch[0];		// Update on any IRC->IR
  		else if( enT1 & updIll)
  			inl <= iIpl;					// Timing is correct.
@@ -104,7 +116,7 @@ index 59d6393..a260ab7 100644
  			
  		// Spurious interrupt, BERR on Interrupt Ack.
  		// Autovector interrupt. VPA on IACK.
-@@ -463,7 +497,49 @@ module fx68k(
+@@ -463,7 +502,49 @@ module fx68k(
  	end
  		
  	assign enErrClk = iAddrErr | iBusErr;
@@ -114,7 +126,7 @@ index 59d6393..a260ab7 100644
 +	assign ssSr = psw;
 +	assign ssMisc = { ssGrpNow, inl, intPend, prevNmi };
 +	assign ssGrpDisp = { 5'd0, ssGrpAtDisp };
-+	assign ssClk = { 7'd0, Tpend, rVma, tState[2:0], eCntr };
++	assign ssClk = { iIpl, rIpl, 1'b0, Tpend, rVma, tState[2:0], eCntr };
 +	// Save states: the parks (above). A dispatch is a microword that takes
 +	// its next address from A1 (or the group 1 exception it finds); ssStart
 +	// is set at its T1 and marks the microword latched after it as an
@@ -155,7 +167,7 @@ index 59d6393..a260ab7 100644
  	
  	// E clock and counter, VMA
  	reg [3:0] eCntr;
-@@ -501,6 +577,12 @@ module fx68k(
+@@ -501,6 +582,12 @@ module fx68k(
  			rVma <= 1'b0;
  		else if( Clks.enPhi1 & eCntr == '0)
  			rVma <= 1'b1;
@@ -168,7 +180,7 @@ index 59d6393..a260ab7 100644
  	end
  		
  	always_ff @( posedge Clks.clk) begin
-@@ -566,6 +648,10 @@ module fx68k(
+@@ -566,6 +653,10 @@ module fx68k(
  			{pswT, pswS, pswI } <= '0;
  			irdToCcr_t4 <= '0;
  		end
@@ -179,7 +191,7 @@ index 59d6393..a260ab7 100644
  		
  		else if( enT4) begin
  			irdToCcr_t4 <= Irdecod.toCcr;
-@@ -592,6 +678,8 @@ module fx68k(
+@@ -592,6 +683,8 @@ module fx68k(
  			end
  				
  		end
@@ -188,7 +200,7 @@ index 59d6393..a260ab7 100644
  	end
  		
  	// FTU
-@@ -1164,7 +1252,10 @@ module excUnit( input s_clks Clks,
+@@ -1164,7 +1257,10 @@ module excUnit( input s_clks Clks,
  	output [15:0] AblOut,
  	output logic [15:0] Irc,
  	output logic [15:0] oEdb,
@@ -200,7 +212,7 @@ index 59d6393..a260ab7 100644
  
  localparam REG_USP = 15;
  localparam REG_SSP = 16;
-@@ -1547,7 +1638,13 @@ localparam REG_DT = 17;
+@@ -1547,7 +1643,13 @@ localparam REG_DT = 17;
  				regs68H[ actualRy] <= Nanod.dbh2ryh ? Dbh : Abh;
  				
  		end	
@@ -214,7 +226,7 @@ index 59d6393..a260ab7 100644
  		
  	// PC & AT
  	reg dbl2Pcl, dbh2Pch, abh2Pch, abl2Pcl;
-@@ -1688,7 +1785,7 @@ localparam REG_DT = 17;
+@@ -1688,7 +1790,7 @@ localparam REG_DT = 17;
  		.ftu2Ccr( Nanod.ftu2Ccr),
  		.alub, .ftu, .alueClkEn, .alue,
  		.aluDataCtrl( Nanod.aluDctrl), .iDataBus( Dbd), .iAddrBus(Abd),
@@ -223,7 +235,7 @@ index 59d6393..a260ab7 100644
  
  endmodule
  
-@@ -1947,7 +2044,9 @@ module sequencer( input s_clks Clks, input enT3,
+@@ -1947,7 +2049,9 @@ module sequencer( input s_clks Clks, input enT3,
  	input [15:0] Ird,
  	input [UADDR_WIDTH-1:0] a1, a2, a3,
  	output logic [3:0] tvn,
@@ -234,7 +246,7 @@ index 59d6393..a260ab7 100644
  	
  	logic [UADDR_WIDTH-1:0] uNma;
  	logic [UADDR_WIDTH-1:0] grp1Nma;	
-@@ -2131,7 +2230,13 @@ module sequencer( input s_clks Clks, input enT3,
+@@ -2131,7 +2235,13 @@ module sequencer( input s_clks Clks, input enT3,
  			rLineF <= isLineF;
  			rPriv <= isPriv & !psw[ SF];
  		end
@@ -248,18 +260,19 @@ index 59d6393..a260ab7 100644
  
  	// exception priority
  	always_comb begin
-@@ -2275,7 +2380,9 @@ module busControl( input s_clks Clks, input enT1, input enT4,
+@@ -2275,7 +2385,10 @@ module busControl( input s_clks Clks, input enT1, input enT4,
  		output bciWrite,			// Used for SSW on bus/addr error
  		
  		input rDtack, BeDebounced, Vpai,
 -		output ASn, output LDSn, output UDSn, eRWn);
 +		output ASn, output LDSn, output UDSn, eRWn,
 +		output ssIdle,			// save states: no bus cycle running or pending
++		output ssDone,			// save states: idle, or the last cycle over but for the phi1 that ends its S6 (the same from there on)
 +		input ssHold);			// save states: parked, so the latched microword's bus cycle waits for its T1
  
  	reg rAS, rLDS, rUDS, rRWn;
  	assign ASn = rAS;
-@@ -2327,11 +2434,15 @@ module busControl( input s_clks Clks, input enT1, input enT4,
+@@ -2327,11 +2440,16 @@ module busControl( input s_clks Clks, input enT1, input enT4,
  	// Idle phase of RMC bus cycle. Might be better to just add a new state
  	wire rmcIdle = (busPhase == SIDLE) & ~ASn & isRmcReg;
  		
@@ -273,6 +286,7 @@ index 59d6393..a260ab7 100644
  	
  	assign busStarting = (busPhase == S0);
 +	assign ssIdle = (busPhase == SIDLE) & ~bcPend & rAS;
++	assign ssDone = ((busPhase == SIDLE) | (busPhase == S6)) & ~bcPend & rAS;
  		
  	// term signal (DTACK, BERR, VPA, adress error)
  	assign busEnd = ~rDtack | iStop;

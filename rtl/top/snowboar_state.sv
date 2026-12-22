@@ -5,19 +5,24 @@
 // the clock each lets go the two are the same.
 //
 // THE CLEAN POINT. Board time (snowboar_cpu_clk's ticks) runs apart from the
-// raster, so there is no window in the frame to wait for: the 68000 parked at
-// an instruction boundary with its bus idle, the CG-1V between samples and
-// the sprite copy not running (cpu_hold low). While it is parked no enable
-// reaches it and none is lost (snowboar_cpu_clk's veto), so the saving run's
-// board time is a never-saved run's with frames of wall time put in. The
-// freeze stops board time as a pause does; the video runs on. An EEPROM sweep
-// in hand runs out, and then the state can be read.
+// raster, so there is no window in the frame to wait for: the 68000 at an
+// instruction boundary with its last bus cycle over and a phi1 due, the CG-1V
+// between samples and the sprite copy not running (cpu_hold low). The 68000
+// is never held to look for it: the clock all of that is so is the one it
+// stops at (ss_take), and the freeze holds board time from there, that phi1
+// with it, so the saving run's board time is a never-saved run's with
+// frames of wall time put in. (Parked first and waited for, the 68000 stood
+// while the phi1 that ends its last bus cycle ticked for everything else.)
+// The video runs on. An EEPROM sweep in hand runs out, and then the state can
+// be read.
 //
-// LETTING GO. A save's end or a load's, in the clock whose place in the frame
-// (vpos, hpos, the clocks since ce_pix) is the freeze's, a frame edge after
-// the state was done with: the freeze falls at that clock's end, so the clock
-// after it makes the decision the freeze's clock would have. IRQ 6 is then
-// where it was against the picture. Never into a pause: that would move it.
+// LETTING GO. A save's end or a load's, a frame edge after the state was done
+// with, so that the first clock let go has the place in the frame (vpos, hpos,
+// the clocks since ce_pix) of the one it stopped at, and is that clock over
+// again: the place kept is the one before it, and the freeze falls at that
+// clock's end. IRQ 6 is then where it was against the picture. Never into a
+// pause: that would move it. After a save the program's and the CG-1V's line
+// caches stand as they were; after a load they are emptied.
 //
 // THE WINDOW. ss_addr is a word of the file (its byte offset / 2). ss_rd puts
 // that word on ss_do within SS_CLOCKS clocks, ss_wr writes ss_di there; one at
@@ -85,13 +90,16 @@ module snowboar_state #(
     input  wire        pause,           // the board's pause (board time stopped)
 
     // ---- the 68000
-    output reg         ss_park68,
+    output wire        ss_take,          // (a save) the clock it stops at: ss_freeze from the next
+    output reg         ss_park68,        // (a load's)
     output reg         ss_parkdisp68,
     output reg         ss_rst68,
     output reg         ss_run68,
     input  wire        fx_atstart,
     input  wire        fx_atdisp,
     input  wire        fx_busidle,
+    input  wire        fx_busdone,       // idle, or its last cycle over
+    input  wire        cpu_ph1,          // its next enable is a phi1
     input  wire [9:0]  fx_uaddr,
     input  wire [31:0] fx_regq,
     input  wire [31:0] fx_pc,
@@ -110,13 +118,13 @@ module snowboar_state #(
     input  wire        cpu_asn,          // the 68000's AS
     input  wire        cpu_vec3,         // its address is word 3 (the reset PC's low word)
     input  wire [2:0]  cpu_ipl_n,
-    input  wire        cpu_hold,         // the CG-1V computing a sample, or the sprite copy
+    input  wire        cpu_hold,         // the CG-1V computing a sample, or the sprite copy (from registers)
     input  wire        ee_sweeping,      // the EEPROM's ERAL or WRAL in hand
 
     // ---- what is held
     output reg         ss_freeze,        // board time stopped, the EEPROM's machine held
     output reg         ss_sysrst,        // (a load) the board reset before it is written
-    output reg         ss_cinval,        // (let-go) the program's and the CG-1V's line caches emptied
+    output reg         ss_cinval,        // (a load's let-go) the program's and the CG-1V's line caches emptied
 
     // ---- the bus, as the 68000 drives it (word cycles)
     output wire        ss_bus,
@@ -168,11 +176,13 @@ module snowboar_state #(
 
     // ================================================================ the raster
     logic [2:0] pix_ph;                 // clocks since ce_pix
-    logic [8:0] vpos_d;
+    logic [8:0] vpos_d;                 // the clock before's place
+    logic [9:0] hpos_d;
+    logic [2:0] pix_ph_d;
     wire        frame_edge = vpos == 9'd0 && vpos_d != 9'd0;
     always_ff @(posedge clk) begin
         pix_ph <= ce_pix ? 3'd0 : (pix_ph == 3'd7 ? 3'd7 : pix_ph + 3'd1);
-        vpos_d <= vpos;
+        vpos_d <= vpos; hpos_d <= hpos; pix_ph_d <= pix_ph;
         if (dl_wr) begin
             rom_words <= rom_words + 32'd1;
             rom_sum   <= {rom_sum[30:0], rom_sum[31]} + {16'd0, dl_data};
@@ -182,7 +192,7 @@ module snowboar_state #(
 
     // ================================================================ regions
     typedef enum logic [3:0] {
-        E_RUN, E_PARK, E_FROZEN, E_WAIT,
+        E_RUN, E_SEEK, E_FROZEN, E_WAIT,
         E_LSTOP, E_LOADING, E_R0, E_R1, E_R2, E_R3, E_R4
     } est_t;
     est_t st;
@@ -307,9 +317,11 @@ module snowboar_state #(
     logic       ld_bad;
 
     // ================================================================ the conditions
-    wire ok68 = ss_park68 & fx_atstart & fx_busidle & cpu_asn & ~cpu_hold;
     wire stopirq = fx_uaddr == SS_STOP_UA &&
                    (fx_misc[1] || (~cpu_ipl_n == 3'd7) || ((~cpu_ipl_n) > fx_sr[10:8]));
+    // (in STOP with an interrupt waiting a load would take it going round
+    // STOP's loop: such a point is passed over)
+    assign ss_take = st == E_SEEK && fx_atstart && fx_busdone && cpu_asn && cpu_ph1 && !cpu_hold && !stopirq;
 
     logic        err;
     logic [6:0]  tries;
@@ -417,24 +429,17 @@ module snowboar_state #(
         E_RUN:
             if (ss_save) begin
                 err <= 1'b0; tries <= '0; loaded <= 1'b0; retry <= 1'b0;
-                ss_park68 <= 1'b1; st <= E_PARK;
+                st <= E_SEEK;
             end
 
-        E_PARK: begin
-            // (parked in STOP with an interrupt waiting: a load would take it
-            // going round STOP's loop, so let it run an instruction)
-            if (retry) begin
-                if (!fx_atstart) begin retry <= 1'b0; ss_park68 <= 1'b1; end
-            end else if (ok68 && stopirq) begin
-                retry <= 1'b1; ss_park68 <= 1'b0;
-            end
+        E_SEEK: begin
             if (frame_edge) begin
                 tries <= tries + 7'd1;
-                if (tries == 7'd119) begin err <= 1'b1; ss_park68 <= 1'b0; retry <= 1'b0; st <= E_RUN; end
+                if (tries == 7'd119) begin err <= 1'b1; st <= E_RUN; end
             end
-            if (ok68 && !stopirq && !retry && !(frame_edge && tries == 7'd119)) begin
-                ss_freeze <= 1'b1;
-                sv_v <= vpos; sv_h <= hpos; sv_p <= pix_ph;
+            if (ss_take) begin
+                ss_freeze <= 1'b1; err <= 1'b0;
+                sv_v <= vpos_d; sv_h <= hpos_d; sv_p <= pix_ph_d;
                 sv_stop <= fx_uaddr == SS_STOP_UA;
                 cnt <= '0; st <= E_FROZEN;
             end
@@ -456,7 +461,7 @@ module snowboar_state #(
                 if (frame_edge) frame_seen <= 1'b1;
                 if (frame_seen && !pause && vpos == sv_v && hpos == sv_h && pix_ph == sv_p) begin
                     // let go, all in one clock
-                    ss_freeze <= 1'b0; ss_park68 <= 1'b0; ss_cinval <= 1'b1;
+                    ss_freeze <= 1'b0; ss_park68 <= 1'b0; ss_cinval <= loaded;
                     loaded <= 1'b0; st <= E_RUN;
                 end
             end
