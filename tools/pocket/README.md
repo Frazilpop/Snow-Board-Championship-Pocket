@@ -149,6 +149,38 @@ MAME's picture, so the video is checked on any state MAME reaches.
 sample when MAME runs at `-samplerate 7812`. `ppm2png.py` turns the frames
 into PNGs.
 
+### Save states
+
+```sh
+PIX=pocket OBJ=build/obj_ss sim/snowboar/build.sh                    # the harness at the Pocket's timing
+python3 -I tools/snowboar_inputs_plan.py race 9000 > build/sim/race.txt
+SPREAD=37 tools/pocket/state_test.sh set snowboara 400 23 2400 12    # saves all round the frame, each loaded
+tools/pocket/state_test.sh refuse snowboar snowboara                 # wrong files refused
+tools/pocket/state_test.sh pocket snowboar 2100                      # through the Pocket's bridge
+tools/pocket/state_test.sh still snowboar 2100                       # the picture during a save
+```
+
+The harness has to be built at the Pocket's timing: a state lets go at the
+very clock of the frame it froze on, and a frame of MAME's isn't a whole
+number of clocks.
+
+`set` holds a run that saves (here from frame 400 to 2400, every 23 frames) to
+one that never saves: the same pictures, samples and 68000 accesses, and no
+clock lost. Then it loads every file into a fresh board, reads it straight
+back and holds it to the run that never saved, here for 12 frames. `SPREAD=37`
+asks for each save 37 lines further round the frame than the last; without it
+they all come at the interrupt, which can hide a fault. `refuse` sends the
+other version's file and damaged ones, which must each be refused with the
+game running on as if nothing had been sent. `pocket` saves and loads through
+`pocket_state.sv` as the Pocket does, with its menu open and with a wake among
+them. `still` reads a save out at the Pocket's pace and checks the picture
+stands still for all of it. `state_compare.py` sets two runs side by side.
+
+The 68000's state comes out of fx68k through the patch in `tools/patches/`,
+which `tools/bootstrap.sh` applies.
+
+### The save slot
+
 `sim/shell/run_nvram.sh` checks the Pocket's save slot: an EEPROM loaded in,
 read back out the way the Pocket reads a save at shutdown, and both
 directions checked byte for byte against the file.

@@ -78,6 +78,13 @@ options:
 The arcade board keeps its settings in an EEPROM, which the Analogue Pocket
 saves when you quit, so changes made in the operator menu will persist.
 
+## Memories and Sleep
+
+The core supports **Memories** (save states) and **Sleep**. Save a Memory from
+the Pocket's menu or with a quick save, and load it to carry on from that
+exact moment. A Memory brings back the operator menu's settings as they were
+when you made it.
+
 ## Technical details
 
 - The core recreates Gaelco's arcade board in hardware logic – a 68000 at 15 MHz, the CG-1V video and sound chip and the board's protection – built on [jlrh's Gaelco MiSTer cores](https://github.com/jlrh/gaelco-fpga) (World Rally 2 and Alligator Hunt), with a Pocket shell.

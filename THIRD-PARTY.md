@@ -20,9 +20,14 @@ These land in `third_party/`, pinned in `deps.lock`, and are never committed.
 ### fx68k – GPL-3.0-or-later
 `deps.lock` pins `jtfpga/fx68k`, which is ijor's code (© Jorge Cwik)
 repackaged for jtframe. The licence is in `fx68k.txt`: version 3 "or (at
-your option) any later version". Synthesis takes `hdl/` unchanged; the
-simulation takes `hdl/verilator/`, the same CPU with the nanocode struct
-flattened for Verilator. The bootstrap symlinks `microrom.mem` and
+your option) any later version". One local patch,
+`tools/patches/fx68k-state.patch` (from the World Rally Pocket core, with
+the interrupt inputs' samples and the bus's last cycle and word added), is
+applied by the bootstrap: ports for save states, which find the 68000 at an
+instruction boundary and read and load its registers. It is under fx68k's licence.
+Synthesis and simulation both take the patched `hdl/`; the simulation compiles
+a copy with the nanocode struct packed, which Verilator needs. The bootstrap
+symlinks `microrom.mem` and
 `nanorom.mem` into the repo root, where fx68k loads them from.
 
 ### analogue-pocket-utils – MIT

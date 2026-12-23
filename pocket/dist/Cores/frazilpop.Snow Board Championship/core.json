@@ -9,8 +9,8 @@
             "description": "Gaelco's Snow Board Championship",
             "author": "frazilpop",
             "url": "https://github.com/Frazilpop/Snow-Board-Championship-Pocket",
-            "version": "1.0.2",
-            "date_release": "2026-12-20"
+            "version": "1.1.0",
+            "date_release": "2026-12-23"
         },
         "framework": {
             "target_product": "Analogue Pocket",
